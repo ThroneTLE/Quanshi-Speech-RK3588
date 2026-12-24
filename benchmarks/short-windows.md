@@ -14,3 +14,16 @@ Three local clips (2.88, 3.36 and 4.50 seconds). Source audio, reference text an
 All six final text strings matched archived full-window Q8 outputs after rechecking five. A rejected question had turned into a negative statement. Agreement with Q8 does not establish agreement with human speech. Timings start with decoded PCM and exclude speech endpoint detection, queueing, model load, durable writes and browser refresh. Early rejection times are not complete transcripts. Small targeted sample, one pass per configuration.
 
 The isolated runner always re-encodes full context on fallback. Do not enable shortened-feature reuse in the generic queue.
+
+## Candidate screening
+
+Same three clips, one pass per pair. Elapsed seconds include draft generation in parallel with encoding. Rejected candidates are not committed or rechecked in this offline parameter sweep. Only B survived the guard, with matching full-window text, for the first three rows.
+
+| Tail frames / span | A | B | C | Text equal to Q8 before filtering | Direct passes |
+|---|---:|---:|---:|---:|---:|
+| 250 / 4 | 4.470 | 4.319 | 4.235 | 2/3 | 1/3 |
+| 450 / 4 | 5.323 | 5.454 | 6.556 | 2/3 | 1/3 |
+| 550 / 6 | 5.916 | 5.693 | 6.257 | 1/3, C aborted | 1/3 |
+| 100 / 3 | 3.785 | 3.580 | 5.062 | 1/3 | 0/3 |
+
+C was sometimes correct despite low acceptance. A had an incorrect candidate with 70% acceptance. Lowering the threshold to chase latency risks letting wrong outputs through. These are parameter selection clips, not a held-out estimate.
