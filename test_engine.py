@@ -1,0 +1,53 @@
+import sys
+import unittest
+import tempfile
+import wave
+from pathlib import Path
+from bench import measure
+from rk3588.native.eco_verify5 import generate
+
+
+class Fake:
+    def __init__(self):
+        self.runtime = self
+
+    def clear_kv_cache(self, flag, *args):
+        self.length = args[0][0] if args else 0
+
+    def get_kv_cache_size(self, n):
+        return [self.length]
+
+    def verify(self, z, first=False):
+        self.length += len(z)
+        if first:
+            return [501]
+        return [{501:502, 502:503, 503:151645}.get(t, 999) for t in z]
+
+
+class TestDecode(unittest.TestCase):
+    def test_matched(self):
+        r = generate(Fake(), [1,2], [501,502,503])
+        self.assertEqual(r["ids"], [501,502,503,151645])
+        self.assertEqual(r["accepted"], 2)
+
+    def test_rollback(self):
+        r = generate(Fake(), [1,2], [501,777,503])
+        self.assertEqual(r["ids"], [501,502,503,151645])
+        self.assertEqual(r["rollback"], 1)
+
+    def test_context(self):
+        with self.assertRaises(ArithmeticError):
+            generate(Fake(), [1]*2047, [501,502,503])
+
+    def test_cli(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as d:
+            p = Path(d)/"clip a.wav"
+            with wave.open(str(p),"wb") as f:
+                f.setparams((1,2,16000,0,"NONE","NONE"))
+                f.writeframes(bytes(32000))
+            r=measure([p],[sys.executable,"-B","-c","import sys,os;assert os.path.isfile(sys.argv[1])","{wav}"],1)
+            self.assertEqual(r["audio_s_per_round"],1)
+            self.assertNotIn(str(p), str(r))
+            with self.assertRaises(RuntimeError):
+                measure([p],[sys.executable,"-c","raise SystemExit(1)","{wav}"],1)
+

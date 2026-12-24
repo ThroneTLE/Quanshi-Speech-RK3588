@@ -1,0 +1,301 @@
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -599,6 +599,13 @@
+ 
+ static struct ggml_state g_state = {0};
+ 
++#include <linux/futex.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++static int mq_sleep=256;
++__attribute__((constructor))static void init_mq_sleep(void){
++ const char*x=getenv("MQ_SPIN"); if(x)mq_sleep=atoi(x);
++}
+ void ggml_barrier(struct ggml_threadpool * tp) {
+     int n_threads = atomic_load_explicit(&tp->n_graph, memory_order_relaxed) & GGML_THREADPOOL_N_THREADS_MASK;
+     if (n_threads == 1) {
+@@ -619,12 +626,17 @@
+ 
+         // exit barrier (full seq-cst fence)
+         atomic_fetch_add_explicit(&tp->n_barrier_passed, 1, memory_order_seq_cst);
++        if(mq_sleep>=0)syscall(SYS_futex,(int*)&tp->n_barrier_passed,FUTEX_WAKE_PRIVATE,INT_MAX,NULL,NULL,0);
+         return;
+     }
+ 
+     // wait for other threads
+     int spin = 0;
+     while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
++        if(mq_sleep>=0 && spin>=mq_sleep) {
++           syscall(SYS_futex,(int*)&tp->n_barrier_passed,FUTEX_WAIT_PRIVATE,n_passed,NULL,NULL,0);
++           continue;
++        }
+         if (++spin < GGML_BARRIER_SPIN_BEFORE_YIELD) {
+             ggml_thread_cpu_relax();
+         } else {
+@@ -1287,6 +1299,71 @@
+     }
+ }
+ 
++#include <arm_neon.h>
++typedef block_q8_0 Q;
++typedef struct{float d[4];int8_t w[8][16];} P;
++static inline float scale(Q q){__fp16 s;memcpy(&s,&q.d,2);return (float)s;}
++static void pack(P*p,Q*w,int n,int b){
++ for(int j=0;j<n;j+=4)for(int l=0;l<b;l++,p++){
++  for(int c=0;c<4;c++){
++   Q z=w[(j+c)*b+l];p->d[c]=scale(z);
++   for(int k=0;k<8;k++)memcpy(p->w[k]+4*c,z.qs+4*k,4);
++  }
++ }
++}
++
++
++// 4 x 8 arithmetic block, preserve the exact order of Q8_0 scales.
++// K is the original full inner dimension; b is K / 32.
++static int tile_rows=32, tile_cols=32, tile_style=1;
++__attribute__((constructor)) static void configure_tile(void) {
++ if(getenv("TILE_ROWS"))tile_rows=atoi(getenv("TILE_ROWS"));
++ if(getenv("TILE_COLS"))tile_cols=atoi(getenv("TILE_COLS"));
++ if(getenv("TILE_STYLE"))tile_style=atoi(getenv("TILE_STYLE"));
++ if(tile_rows<4||tile_rows>2048||tile_rows%4)abort();
++ if(tile_cols<8||tile_cols>64||tile_cols%8)abort();
++}
++static inline __attribute__((always_inline))
++void calc8(const P* restrict w,const Q * restrict x,float * restrict dst,int i,int j,int n,int b,int m) {
++ float32x4_t sum[4][2]={0};
++ for(int l=0;l<b;l++){
++   const P *p=w+l;
++   const Q *base=x+i*b+l;
++   int8x16_t aa[4],bb[4]; float sx[4];
++   for(int h=0;h<4;h++){
++    const Q*act=base+((i+h<m)?h*b:0);
++    aa[h]=vld1q_s8(act->qs);bb[h]=vld1q_s8(act->qs+16);sx[h]=scale(*act);
++   }
++   for(int col=0;col<2;col++){
++    const P*z=p+b*col;
++    const float32x4_t sw=vld1q_f32(z->d);
++    int32x4_t dot[4]={0};
++    #define STEP(L,IN,R) {const int8x16_t wt=vld1q_s8(z->w[L]);for(int h=0;h<4;h++)dot[h]=vdotq_laneq_s32(dot[h],wt,IN[h],R);}
++    STEP(0,aa,0) STEP(1,aa,1) STEP(2,aa,2) STEP(3,aa,3)
++    STEP(4,bb,0) STEP(5,bb,1) STEP(6,bb,2) STEP(7,bb,3)
++    #undef STEP
++    for(int h=0;h<4;h++)sum[h][col]=vfmaq_f32(sum[h][col],vcvtq_f32_s32(dot[h]),vmulq_n_f32(sw,sx[h]));
++   }
++ }
++ for(int r=0;r<4 && i+r<m;r++)for(int c=0;c<2;c++)vst1q_f32(dst+(i+r)*n+j+c*4,sum[r][c]);
++}
++static void mq_run(const struct ggml_compute_params *params,Q*w,Q*qa,float*dst,int m,int b,int n){
++ _Alignas(64) P weights[16*128];
++ int lo=16*(n/16*params->ith/params->nth),hi=16*(n/16*(params->ith+1)/params->nth);
++ for(int j=lo;j<hi;j+=tile_cols){
++  int width=MIN(tile_cols,hi-j);pack(weights,w+j*b,width,b);
++  for(int f=0;f<m;f+=tile_rows){
++   const int end=MIN(m,f+tile_rows);
++   if(tile_style==1){
++    for(int u=0;u<width;u+=8)
++     for(int r=f;r<end;r+=4)calc8(weights+u/4*b,qa,dst,r,j+u,n,b,m);
++   }else{
++    for(int r=f;r<end;r+=4)
++     for(int u=0;u<width;u+=8)calc8(weights+u/4*b,qa,dst,r,j+u,n,b,m);
++   }
++  }
++ }
++}
+ void ggml_compute_forward_mul_mat(
+         const struct ggml_compute_params * params,
+               struct ggml_tensor * dst) {
+@@ -1417,6 +1494,14 @@
+     }
+ 
+     ggml_barrier(params->threadpool);
++    if (src0->type == GGML_TYPE_Q8_0 && src1->type == GGML_TYPE_F32 && vec_dot_type == GGML_TYPE_Q8_0 &&
++        (ne11 == 1500 || (ne11>=32 && ne11<=768 && ne01<10000)) && ne12 == 1 && ne13 == 1 && ne02 == 1 && ne03 == 1 &&
++        (ne00 == 1024 || ne00 == 4096 || ne00==3072 || ne00==2048) && ne01%16==0 && ne01<=6144 &&
++        ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && ggml_is_contiguous(dst) && !params->use_ref && !getenv("MOSS_STOCK")) {
++        mq_run(params,src0->data,params->wdata,dst->data,ne11,ne00/32,ne01);
++        return;
++    }
++
+ 
+ #if GGML_USE_LLAMAFILE
+     if (!params->use_ref && src1->type != vec_dot_type) {
+@@ -1772,6 +1857,22 @@
+ 
+ /////////////////////////////////
+ 
++
++#include <time.h>
++static double clock_mq(void){struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);return ts.tv_sec+1e-9*ts.tv_nsec;}
++typedef struct {int op,k,n,m,count;double dt;} Entry;
++static Entry recs[1024];static int used_mq;
++static void record_mq(struct ggml_tensor *node,double dt){
++ int k=node->src[0]?node->src[0]->ne[0]:0,n=node->ne[0],m=node->ne[1],op=(int)node->op;
++ if(op!=GGML_OP_MUL_MAT && op!=GGML_OP_FLASH_ATTN_EXT){k=0;n=0;m=0;}
++ for(int i=0;i<1024;i++){
++ Entry*r=&recs[i];if(!r->count){*r=(Entry){op,k,n,m,1,dt};used_mq++;return;}
++ if(r->op==op&&r->k==k&&r->n==n&&r->m==m){r->dt+=dt;r->count++;return;}
++ }
++}
++__attribute__((destructor)) static void dump_mq(void){
++ for(int i=0;i<used_mq;i++){Entry r=recs[i];fprintf(stderr,"PROF %.6f %s %d %d %d %d\n",r.dt,ggml_op_name(r.op),r.k,r.n,r.m,r.count);}
++}
+ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggml_tensor * tensor) {
+     GGML_ASSERT(params);
+ 
+@@ -3144,6 +3245,12 @@
+     ggml_backend_cpu_riscv64_spacemit_set_numa_thread_affinity(state->ith);
+ #else
+     set_numa_thread_affinity(state->ith);
++    static _Thread_local int last_cpu=-1;
++    int cpu=4+state->ith;
++    if(cpu<8 && last_cpu!=cpu && !getenv("NO_PIN")){
++        cpu_set_t set;CPU_ZERO(&set);CPU_SET(cpu,&set);
++        if(!pthread_setaffinity_np(pthread_self(),sizeof(set),&set))last_cpu=cpu;
++    }
+ #endif
+ 
+     struct ggml_compute_params params = {
+@@ -3175,6 +3282,7 @@
+ 
+         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
+         // Try fused ops, fall back to normal compute
++        double started=0;
+         const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
+         if (n_fused > 0) {
+             node_n += n_fused;
+@@ -3191,6 +3299,7 @@
+         if (node_n + 1 < cgraph->n_nodes) {
+             ggml_barrier(state->threadpool);
+         }
++        (void)started;
+     }
+ 
+ #ifdef GGML_USE_OPENMP
+--- a/ggml/src/ggml-cpu/ops.cpp
++++ b/ggml/src/ggml-cpu/ops.cpp
+@@ -2388,6 +2388,46 @@
+ 
+ // ggml_compute_forward_gelu_erf
+ 
++
++// Only in the 4096-channel Q8 MOSS encoder. Protect each group-32 quantizer
++// maximum and any value close to a rounding boundary with the stock erff.
++static inline float em_ref(float x){return 0.5f*x*(1.0f+erff(x*SQRT_2_INV));}
++static inline float32x4_t em_fast(float32x4_t x){
++ const float32x4_t one=vdupq_n_f32(1.0f);
++ float32x4_t v=vabsq_f32(x);
++ float32x4_t t=vdivq_f32(one,vfmaq_n_f32(one,v,0.2316419f));
++ float32x4_t z=vdupq_n_f32(1.330274429f);
++ z=vfmaq_f32(vdupq_n_f32(-1.821255978f),z,t);
++ z=vfmaq_f32(vdupq_n_f32(1.781477937f),z,t);
++ z=vfmaq_f32(vdupq_n_f32(-0.356563782f),z,t);
++ z=vfmaq_f32(vdupq_n_f32(0.319381530f),z,t);
++ float32x4_t e=ggml_v_expf(vmulq_n_f32(vmulq_f32(v,v),-0.5f));
++ float32x4_t neg=vmulq_n_f32(t*z*e,0.3989422804f);
++ return x*vbslq_f32(vcltq_f32(x,vdupq_n_f32(0.f)),neg,one-neg);
++}
++static inline void em_block(float *y,const float *x) {
++ float temp[32];
++ float32x4_t m=vdupq_n_f32(0.f);
++ for(int i=0;i<32;i+=4){
++   float32x4_t z=em_fast(vld1q_f32(x+i));
++   vst1q_f32(temp+i,z);m=vmaxq_f32(m,vabsq_f32(z));
++ }
++ const float top=vmaxvq_f32(m);
++ if(!(top>0.05f && top<40.0f)){ggml_vec_gelu_erf_f32(32,y,x);return;}
++ float mx=0.f;
++ for(int i=0;i<32;i+=4){
++   if(vmaxvq_f32(vabsq_f32(vld1q_f32(temp+i)))>=top-0.00002f){
++    for(int h=i;h<i+4;h++)if(fabsf(temp[h])>=top-0.00002f){temp[h]=em_ref(x[h]);mx=fmaxf(mx,fabsf(temp[h]));}
++   }
++ }
++ float inv=1.f/(mx/127.f),cut=0.5f-(0.00001f*inv+0.00002f);
++ for(int i=0;i<32;i+=4){
++    float32x4_t z=vmulq_n_f32(vld1q_f32(temp+i),inv);
++    if(vmaxvq_f32(vabsq_f32(z-vrndnq_f32(z)))>=cut)
++        for(int h=i;h<i+4;h++)temp[h]=em_ref(x[h]);
++ }
++ memcpy(y,temp,sizeof(temp));
++}
+ static void ggml_compute_forward_gelu_erf_f32(
+         const ggml_compute_params * params,
+         ggml_tensor * dst) {
+@@ -2420,6 +2460,11 @@
+         const int i2 = (ir - i3*ne02*ne01)/ne01;
+         const int i1 = (ir - i3*ne02*ne01 - i2*ne01);
+ 
++        if(nc==4096 && nr==1500 && src0->nb[0]==4 && dst->nb[0]==4){
++           float *out=(float *)((char *)dst->data+i3*nb3+i2*nb2+i1*nb1);
++           const float *in=(const float*)((char *)src0->data+i3*nb03+i2*nb02+i1*nb01);
++           for(int j=0;j<nc;j+=32)em_block(out+j,in+j);
++        }else
+         ggml_vec_gelu_erf_f32(nc,
+                 (float *) ((char *) dst->data  + i3*nb3  + i2*nb2  + i1*nb1),
+                 (float *) ((char *) src0->data + i3*nb03 + i2*nb02 + i1*nb01));
+@@ -8839,6 +8884,17 @@
+     }
+ }
+ 
++
++static inline float mq128(const ggml_fp16_t* x,const ggml_fp16_t* y){
++  GGML_F16_DOT_VEC sums[GGML_F16_DOT_ARR]={GGML_F16_DOT_VEC_ZERO};
++  for(int i=0;i<128;i+=GGML_F16_DOT_STEP)
++    for(int j=0;j<GGML_F16_DOT_ARR;j++){
++      auto a=GGML_F16_DOT_VEC_LOAD(x+i+j*GGML_F16_DOT_EPR,j);
++      auto b=GGML_F16_DOT_VEC_LOAD(y+i+j*GGML_F16_DOT_EPR,j);
++      sums[j]=GGML_F16_DOT_VEC_FMA(sums[j],a,b);
++    }
++  ggml_float z=0; GGML_F16_DOT_VEC_REDUCE(z,sums);return (float)z;
++}
+ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
+         const ggml_compute_params * params,
+         ggml_tensor * dst,
+@@ -8972,7 +9028,10 @@
+             float s; // KQ value
+ 
+             const char * k_data = (const char *) k->data + ( ic*nbk1 + ik2*nbk2 + ik3*nbk3);
+-            kq_vec_dot(DK, &s, 0, k_data, 0, Q_q, 0, 1);
++            if (DK==128 && k->type==GGML_TYPE_F16){
++                 if(ic+4<ic_end){__builtin_prefetch(k_data+4*nbk1,0,1);__builtin_prefetch((char*)v->data+(ic+4)*nbv1+iv2*nbv2+iv3*nbv3,0,1);}
++                 s=mq128((const ggml_fp16_t*)k_data,Q_q);
++             }else kq_vec_dot(DK, &s, 0, k_data, 0, Q_q, 0, 1);
+ 
+             s = s*scale; // scale KQ value
+ 
+@@ -9003,7 +9062,7 @@
+                 }
+ 
+                 // V += v*expf(s - M)
+-                ggml_vec_mad_f16(DV, VKQ16, (const ggml_fp16_t *) v_data, vs);
++                if(DV==128) ggml_vec_mad_f16(128,VKQ16,(const ggml_fp16_t*)v_data,vs); else ggml_vec_mad_f16(DV, VKQ16, (const ggml_fp16_t *) v_data, vs);
+             } else {
+                 if (s > M) {
+                     // s is new maximum, ms < 1.0f, vs == expf(s - s) == 1.0f
+--- a/ggml/src/ggml-cpu/simd-gemm.h
++++ b/ggml/src/ggml-cpu/simd-gemm.h
+@@ -113,6 +113,25 @@
+     const float * GGML_RESTRICT B,
+     int M, int K, int N)
+ {
++
++    // Keep a 4x16 output block resident. Same K order and FP32 fused operations.
++    if (M==64 && (K==64||K==128) && (N==64||N==128)) {
++     for(int i=0;i<M;i+=4)for(int j=0;j<N;j+=16){
++      float32x4_t t[4][4];
++      for(int r=0;r<4;r++)for(int c=0;c<4;c++)
++       t[r][c]=vld1q_f32(C+(i+r)*N+j+4*c);
++      for(int l=0;l<K;l+=4){
++       float32x4_t a[4];
++       for(int r=0;r<4;r++)a[r]=vld1q_f32(A+(i+r)*K+l);
++       #define DO_STEP(L) {for(int c=0;c<4;c++){auto b=vld1q_f32(B+(l+L)*N+j+4*c);for(int r=0;r<4;r++)t[r][c]=vfmaq_laneq_f32(t[r][c],b,a[r],L);}}
++       DO_STEP(0) DO_STEP(1) DO_STEP(2) DO_STEP(3)
++       #undef DO_STEP
++      }
++      for(int r=0;r<4;r++)for(int c=0;c<4;c++)
++       vst1q_f32(C+(i+r)*N+j+4*c,t[r][c]);
++     }
++     return;
++    }
+     static constexpr int KN = GGML_F32_EPR;
+ 
+     int64_t ii = 0;
