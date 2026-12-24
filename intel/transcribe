@@ -4,6 +4,8 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import re
+from collections import OrderedDict
 from pathlib import Path
 import subprocess
 import sys
@@ -39,6 +41,9 @@ def read_result(proc):
 def worker(args):
     env = dict(os.environ, VK_DRIVER_FILES="/usr/share/vulkan/icd.d/intel_icd.json")
     env["QUANSHI_FAST"] = str(int(args.fast))
+    env.pop("QUANSHI_PER_REQUEST", None)
+    if args.guarded:
+        env["QUANSHI_PER_REQUEST"] = "1"
     cmd = [ROOT / "build/bin/transcribe-cli", "-m", ROOT / "moss.gguf",
            "--backend", "vulkan", "--threads", env.get("QUANSHI_THREADS", "2"),
            "--diarize", "--timestamps", "segment", "--batch", "-", "--batch-jsonl"]
@@ -52,6 +57,58 @@ def worker(args):
         proc.wait()
         raise
     return proc
+
+
+def fallback_reason(row, ms):
+    text = row.get("text", "").strip()
+    if row.get("error") or not text or not row.get("segments"):
+        return "incomplete"
+    if re.search(r"\d|不|没|勿|禁止|取消|关闭|不要|[零〇两百千万亿]|[一二三四五六七八九十]{2,}", text):
+        return "sensitive"
+    if re.search(r"(.{2,})\1\1", text) or len(text) > 10 + ms / 100:
+        return "repetition"
+    last = 0
+    for seg in row["segments"]:
+        start, end = seg.get("t0_ms", -1), seg.get("t1_ms", -1)
+        if start < last or end <= start or end > ms + 100 or seg.get("speaker_id") != 1:
+            return "timing_or_speaker"
+        last = end
+    return None
+
+
+def infer(proc, path, fast):
+    print(("fast\t" if fast else "") + str(path), file=proc.stdin, flush=True)
+    row = read_result(proc)
+    if row.get("file") != str(path):
+        raise RuntimeError("返回文件与请求不匹配")
+    return row
+
+
+def recognize(proc, path, guarded, cache):
+    # Exact bytes, including the canonical WAV header. No fuzzy reuse.
+    key = path.read_bytes() if path.stat().st_size <= 1024 * 1024 else None
+    if key in cache:
+        cache.move_to_end(key)
+        row = dict(cache[key], cached=True)
+        for field in ("mel_ms", "encode_ms", "decode_ms"):
+            row[field] = 0
+        return row
+    with wave.open(str(path), "rb") as wav:
+        ms = wav.getnframes() / 16
+    trial = guarded and 2000 <= ms <= 18000
+    row = infer(proc, path, trial)
+    if trial:
+        reason = fallback_reason(row, ms)
+        if reason:
+            row = infer(proc, path, False)
+            row["fallback"] = reason
+        else:
+            row["short_window"] = True
+    if key is not None and not row.get("error") and row.get("text"):
+        cache[key] = row.copy()
+        if len(cache) > 8:
+            cache.popitem(last=False)
+    return row
 
 
 def emit(row, args):
@@ -69,13 +126,16 @@ def emit(row, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--fast", action="store_true", help="缩短尾部填充，可能改变识别")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--guarded", action="store_true", help="短句试用快速模式，异常或高风险文本重跑完整窗口")
+    modes.add_argument("--fast", action="store_true", help="缩短尾部填充，可能改变识别")
     parser.add_argument("--resident", action="store_true", help="从标准输入逐行读取文件路径")
     parser.add_argument("--json", action="store_true", help="每个文件输出一行 JSON")
     parser.add_argument("files", nargs="*")
     args = parser.parse_args()
     if not args.files and not args.resident:
         parser.error("请提供录音文件或使用 --resident")
+    cache = OrderedDict()
     proc = None
     failed = False
     try:
@@ -107,10 +167,7 @@ def main():
                     else:
                         if proc is None:
                             proc = worker(args)
-                        print(path, file=proc.stdin, flush=True)
-                        row = read_result(proc)
-                        if row.get("file") != str(path):
-                            raise RuntimeError("返回文件与请求不匹配")
+                        row = recognize(proc, path, args.guarded, cache)
                 except (OSError, ValueError, subprocess.CalledProcessError) as exc:
                     row = dict(text="", error=str(exc))
                 finally:

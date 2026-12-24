@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .local/eval
+cd .local/eval
+export LC_ALL=C
+export PYTHONPATH="$PWD/deps"
+unset QUANSHI_XMX QUANSHI_SERIAL QUANSHI_FAST QUANSHI_PER_REQUEST
+export QUANSHI_THREADS=2
+if [[ ! -d deps/duckdb ]]; then
+  python3 -m pip install --target deps --no-cache-dir duckdb==2.0.1
+fi
+fetch() {
+  if [[ ! -e $1 ]]; then
+    curl -fsSL --retry 2 "https://huggingface.co/datasets/$2" -o "$1.part"
+    echo "$3  $1.part" | sha256sum -c -
+    mv "$1.part" "$1"
+  else
+    echo "$3  $1" | sha256sum -c -
+  fi
+}
+fetch ai.parquet knoveleng/aishell1-mandarin/resolve/c6dde006238091dc7c81cf5888208140bba33cba/data/test-00000-of-00003.parquet f5165f81ce7e5808835a10ac52fe3c57b9656e6f4e7207c77f0d86753fd3f422
+fetch fl.parquet google/fleurs/resolve/70bb2e84b976b7e960aa89f1c648e09c59f894dd/parquet-data/cmn_hans_cn/test-00000-of-00001.parquet 87c0aebbe183f3a36ac87b5c3421b6ab57036824744ff695029a3f858e7622fd
+python3 ../../intel/sample_zh.py
+run() {
+  local group=$1 mode=$2
+  shift 2
+  local out="$group.$mode"
+  { time ../../intel/transcribe --json "$@" "$group"[0-9][0-9]??.wav >"$out"; } 2>"$out.log"
+  grep '^real' "$out.log"
+}
+run dev base
+run dev fast --fast
+python3 ../../intel/score_zh.py dev.base dev.fast
+run test base
+run test guarded --guarded
+python3 ../../intel/score_zh.py test.base test.guarded
+run_short() {
+  local mode=$1
+  shift
+  { time ../../intel/transcribe --json "$@" test[0-9][0-9]ai.wav >"short.$mode"; } 2>"short.$mode.log"
+  grep '^real' "short.$mode.log"
+}
+run_short base
+run_short guarded --guarded
+python3 ../../intel/score_zh.py short.base short.guarded

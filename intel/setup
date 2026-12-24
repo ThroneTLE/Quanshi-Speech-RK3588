@@ -10,8 +10,11 @@ if [[ ! -d src ]]; then
   git -C src checkout --detach FETCH_HEAD
 fi
 [[ $(git -C src rev-parse HEAD) == "$rev" ]] || exit 1
-for name in fast resident xmx; do
+for name in fast resident mode xmx; do
   patch="$PWD/../intel/$name.patch"
+  if [[ $name == resident ]] && git -C src apply --reverse --check "$PWD/../intel/mode.patch" 2>/dev/null; then
+    continue
+  fi
   if git -C src apply --reverse --check "$patch" 2>/dev/null; then
     continue
   fi

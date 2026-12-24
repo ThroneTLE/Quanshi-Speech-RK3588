@@ -18,3 +18,5 @@
 运行 `./intel/compare` 对比两种模式，也可传入自己的文件。运行 `./intel/bench` 比较线程数和 CPU 基线。运行 `python3 -B -m unittest` 检查辅助工具。
 
 推理引擎基于 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp)，固定版本见 intel/setup。补丁位于 intel 目录。上游许可见 licenses 目录，模型许可为 Apache-2.0。
+
+[中文人工标注评测](intel/zh-results.md)记录了完整窗口与可选的 `--guarded` 模式对照。默认继续使用完整窗口。

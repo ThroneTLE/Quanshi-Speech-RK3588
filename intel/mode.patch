@@ -1,0 +1,16 @@
+--- a/examples/cli/asr.cpp
++++ b/examples/cli/asr.cpp
+@@ -511,6 +511,13 @@
+         for (size_t i = 0; resident || i < wav_paths.size(); ++i) {
+             std::string request;
+             if (resident && !std::getline(std::cin, request)) break;
++            // Linux: this CLI owns one serial inference session. Set the mode
++            // before starting any work, including asynchronous mel extraction.
++            if (resident && std::getenv("QUANSHI_PER_REQUEST")) {
++                const bool fast = request.rfind("fast\t", 0) == 0;
++                if (fast) request.erase(0, 5);
++                if (setenv("QUANSHI_FAST", fast ? "1" : "0", 1) != 0) return EXIT_FAILURE;
++            }
+             const std::string & wav = resident ? request : wav_paths[i];
+
+             std::vector<float> pcm;
