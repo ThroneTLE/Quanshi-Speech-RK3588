@@ -40,3 +40,15 @@ NPU_ISOLATED=1 TILE_ROWS=48 TILE_COLS=16 MQ_SPIN=128 NMASK=224 FAST_PREFILL=1 SP
 SHORT_GUARD=1 requires tokenizers and the matching tokenizer.json in the working directory. It adds conservative checks for changed polarity, numbers, signs, units, model identifiers, invalid turn timing and speaker changes. Consecutive non-overlapping turns from S01 are allowed. It cannot detect a shared error, verify a name or prove semantic equivalence. The generic queue still requires full-context features. The dynamic-window tests above used a separate isolated runner with full re-encoding on CPU fallback.
 
 The 100-frame polarity reversal was rejected in a targeted replay. On the six 250-frame adaptive candidates previously accepted, no additional vetoes were triggered after distinguishing lexical compounds from negative commands and allowing same-speaker segmentation. This is a regression check on development examples, not independent validation.
+
+## Isolated short-utterance runner
+
+short_trial.py is the separate test path. Apply features.patch and dynamic-experimental.patch to the original transcribe.cpp tree before building. Use the ARM patch and matching backend as above. Set PYTHONPATH to the binding directory, TRANSCRIBE_LIBRARY to the built libtranscribe.so and LD_LIBRARY_PATH to the library directory. Provide MOSS_HOME, RKLLM_HOME, the local model, embedding files and tokenizer.json. Use an isolated test board and a trusted CPU-only draft server on a Unix socket. Send a little-endian uint32 sample count followed by mono PCM16. The response is a little-endian uint32 byte count followed by UTF-8 text.
+
+```sh
+NPU_ISOLATED=1 FAST_PREFILL=1 NMASK=224 MQ_SPIN=128 TILE_ROWS=48 TILE_COLS=16 python "$LAB/rk3588/native/short_trial.py" --socket /path/to/draft.sock --audit sample.wav
+```
+
+The draft starts concurrently with encoding. On rejection, discard the short features and rerun full context from PCM. total_s includes this recheck. On a pass, --audit runs an additional full Q8 comparison outside total_s. An exact match concerns text only. Model load, endpoint detection, database and UI delays are excluded. Output contains aggregate metrics per clip. Native libraries may log sensitive tokens on stderr, so keep all logs private.
+
+A board smoke test on two synthetic examples with the experimental libraries exercised both outcomes. A 3.12 s clip took 2.790 s with an exact text match, and a 3.504 s clip was rejected at 4.454 s and finished full rechecking at 23.306 s. No production writes.

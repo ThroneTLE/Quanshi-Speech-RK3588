@@ -27,3 +27,22 @@ class ShortGuard(unittest.TestCase):
         self.assertFalse(veto("实觉效果可以",text,1600))
         self.assertEqual(veto("别开机","[0.00][S01]开机[1.00]",1100),"polarity_conflict")
         self.assertTrue(veto("好","[0.00][S01]好[0.80][0.65][S01]好[1.20]",1300))
+
+class Fallback(unittest.TestCase):
+    def test_reencode_and_restore(self):
+        from rk3588.native.short_trial import full_pass, feature_mode
+        from unittest.mock import patch
+        import os
+        class Probe:
+            def run(self, *a, **kw):
+                assert "READ_FEAT" not in os.environ
+                assert "WRITE_FEAT" not in os.environ
+                assert "MOSS_TAIL_FRAMES" not in os.environ
+                raise RuntimeError("simulate failure")
+        with patch.dict(os.environ, {"READ_FEAT":"previous"}):
+            with feature_mode(250,"tmp"):
+                self.assertNotIn("READ_FEAT", os.environ)
+                self.assertEqual(os.environ["WRITE_FEAT"],"tmp")
+            with self.assertRaises(RuntimeError):
+                full_pass(Probe(),None)
+            self.assertEqual(os.environ["READ_FEAT"],"previous")
