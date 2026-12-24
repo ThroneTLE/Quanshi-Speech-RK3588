@@ -86,3 +86,15 @@ i9-13900HX，RTX 5070 Ti Laptop 12227 MiB，外接电源，80 W 上限，驱动 
 ## 长短混合
 
 借鉴原分组器减少填充的思路，按长度组织独立输入，不拼接语音。./mixed.sh 使用越、日、韩、阿四种语言各一长一短，12 线程、每批 4 条。按输入顺序（--fifo）为 65.33 倍实时，按长度分组为 93.15 倍实时，吞吐提高 42.6%。两组各有 2 条文字与串行不同。该测试需要 ffmpeg。
+
+## 普通话完整句准确度
+
+使用 [Google FLEURS](https://huggingface.co/datasets/google/fleurs/tree/main/data/cmn_hans_cn) 测试集（CC BY 4.0）。按 test.tsv 顺序取前 30 个时长 12–18 秒的不同句子 ID，完整识别。参考文本共 1288 个字符。忽略标点、空格和大小写，保留数字写法差异。字错率为总编辑距离除以参考字符总数。每条仅测一次，加载和预热不计入。三组各有 7 句完全匹配。
+
+| 常驻入口 | 编辑距离 | 字错率 | 中位毫秒 | P95 毫秒 |
+|---|---:|---:|---:|---:|
+| ./quality.sh（F16） | 157 | 12.19% | 400 | 614 |
+| ./single.sh（Q8） | 171 | 13.28% | 251 | 388 |
+| ./fast.sh（Q4） | 166 | 12.89% | 232 | 329 |
+
+准确度优先可选 quality.sh。小样本差异不能保证在个人口述上重现。复测需将上述数据集 test.tsv 和 audio/test.tar.gz 分别放在 .lab/zh.tsv 和 .lab/test.tar.gz，执行 python3 accuracy.py 和 python3 accuracy.py --fp16。F16 文件为 handy-computer/moss-transcribe-diarize-gguf 的 MOSS-Transcribe-Diarize-F16.gguf，放在 .lab/F16.gguf，远程机器已准备。
