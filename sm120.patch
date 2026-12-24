@@ -1,0 +1,134 @@
+diff --git a/ggml/src/ggml-cuda/mmvf.cu b/ggml/src/ggml-cuda/mmvf.cu
+index d0a572e..5541bb3 100644
+--- a/ggml/src/ggml-cuda/mmvf.cu
++++ b/ggml/src/ggml-cuda/mmvf.cu
+@@ -5,6 +5,33 @@
+ #include "mmf.cuh"
+ #include "convert.cuh"
+ 
++#if defined(__CUDACC__) && !defined(GGML_USE_HIP)
++// SM120, one vector, dense BF16 matrix, FP32 activations and accumulators.
++// Four independent rows per CTA. Each lane fetches eight adjacent BF16s.
++template<int K>
++static __global__ void moss_warp_gemv(const nv_bfloat16 * __restrict__ w,
++                                     const float * __restrict__ x, float * __restrict__ out) {
++    const int lane = threadIdx.x % 32;
++    const int row = blockIdx.x * 4 + threadIdx.x / 32;
++    float acc[4] = {};
++    ggml_cuda_pdl_sync();
++    #pragma unroll 4
++    for (int col = lane * 8; col < K; col += 256) {
++        const uint4 packed = *reinterpret_cast<const uint4 *>(w + int64_t(row)*K + col);
++        const uint32_t words[] = {packed.x, packed.y, packed.z, packed.w};
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            const float2 v = *reinterpret_cast<const float2 *>(x + col + 2*j);
++            acc[j] = fmaf(__uint_as_float(words[j] << 16), v.x, acc[j]);
++            acc[j] = fmaf(__uint_as_float(words[j] & 0xffff0000u), v.y, acc[j]);
++        }
++    }
++    ggml_cuda_pdl_lc();
++    const float sum = warp_reduce_sum<32>((acc[0]+acc[1]) + (acc[2]+acc[3]));
++    if (lane == 0) out[row] = sum;
++}
++#endif
++
+ template <typename T, typename type_acc, int ncols_dst, int block_size, bool has_fusion = false, bool is_multi_token_id = false>
+ static __global__ void mul_mat_vec_f(
+         const T * x_ptr, const float * y_ptr, const int32_t * ids_ptr, const ggml_cuda_mm_fusion_args_device fusion, float * dst_ptr,
+@@ -436,6 +463,31 @@ void launch_mul_mat_vec_f_cuda(
+     const int device = ggml_cuda_get_device();
+     const int warp_size = ggml_cuda_info().devices[device].warp_size;
+ 
++#if defined(__CUDACC__) && !defined(GGML_USE_HIP)
++    if constexpr (std::is_same_v<T, nv_bfloat16> && ncols_dst == 1 && !is_multi_token_id) {
++        static const int mode = [] {
++            const char * p = getenv("MOSS_SM120_GEMV");
++            return p ? atoi(p) : 0;
++        }();
++        if (mode && ggml_cuda_info().devices[device].cc == GGML_CUDA_CC_BLACKWELL &&
++            !ids && !fusion.gate && !fusion.x_bias && !fusion.gate_bias &&
++            !fusion.x_scale && !fusion.gate_scale && !fusion.shared_dst &&
++            nchannels_x == 1 && nchannels_y == 1 && nchannels_dst == 1 &&
++            nsamples_x == 1 && nsamples_dst == 1 && nsamples_or_ntokens == 1 &&
++            stride_row == ncols && nrows % 4 == 0 && (ncols == 1024 || ncols == 3072) &&
++            uintptr_t(x) % 16 == 0 && uintptr_t(y) % 8 == 0 &&
++            (mode == 1 || (mode == 2 && nrows >= 100000) || (mode == 3 && nrows < 100000))) {
++            if (getenv("MOSS_TRACE_GEMV")) { fprintf(stderr, "SM120 GEMV K=%lld rows=%lld\n", (long long)ncols, (long long)nrows); }
++            const ggml_cuda_kernel_launch_params cfg(dim3(nrows/4), dim3(128), 0, stream);
++            if (ncols == 1024) {
++                ggml_cuda_kernel_launch(moss_warp_gemv<1024>, cfg, x, y, dst);
++            } else {
++                ggml_cuda_kernel_launch(moss_warp_gemv<3072>, cfg, x, y, dst);
++            }
++            return;
++        }
++    }
++#endif
+     int64_t block_size_best = warp_size;
+     int64_t niter_best      = (ncols + 2*warp_size - 1) / (2*warp_size);
+     int64_t max_block_size  = 256;
+diff --git a/src/arch/moss/model.cpp b/src/arch/moss/model.cpp
+index f704cbd..439ee27 100644
+--- a/src/arch/moss/model.cpp
++++ b/src/arch/moss/model.cpp
+@@ -972,19 +972,32 @@ transcribe_status run(transcribe_session *          session,
+         max_n_kv = cc->kv_cache.n_ctx;
+     }
+ 
+-    if (const transcribe_status st = reset_compute_ctx(cc, 8); st != TRANSCRIBE_OK) {
++    // Keep the full KV allocation and generation limit. Only shorten the
++    // masked tail visible to Flash Attention; grow before the next write.
++    const int full_kv = max_n_kv;
++    if (transcribe::env::flag("MOSS_COMPACT_KV") && cc->decoder_use_flash) {
++        max_n_kv = std::min(full_kv, ((T_prompt + 64 + 255) / 256) * 256);
++    }
++    StepBuild sb{};
++    auto prepare_step = [&]() -> transcribe_status {
++        if (const transcribe_status st = reset_compute_ctx(cc, 8); st != TRANSCRIBE_OK) {
++            return st;
++        }
++        sb =
++            build_step_graph(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache, max_n_kv, cc->decoder_use_flash);
++        if (sb.graph == nullptr || sb.out == nullptr) {
++            return TRANSCRIBE_ERR_GGUF;
++        }
++        ggml_backend_sched_reset(cc->sched);
++        if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, sb.graph, "moss")) {
++            return TRANSCRIBE_ERR_OOM;
++        }
++
++        return TRANSCRIBE_OK;
++    };
++    if (const auto st = prepare_step(); st != TRANSCRIBE_OK) {
+         return st;
+     }
+-    StepBuild sb =
+-        build_step_graph(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache, max_n_kv, cc->decoder_use_flash);
+-    if (sb.graph == nullptr || sb.out == nullptr) {
+-        return TRANSCRIBE_ERR_GGUF;
+-    }
+-    ggml_backend_sched_reset(cc->sched);
+-    if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, sb.graph, "moss")) {
+-        return TRANSCRIBE_ERR_OOM;
+-    }
+-
+     const ggml_fp16_t        mz = ggml_fp32_to_fp16(0.0f);
+     const ggml_fp16_t        mn = ggml_fp32_to_fp16(-INFINITY);
+     std::vector<ggml_fp16_t> step_mask(max_n_kv, mn);
+@@ -1004,7 +1017,14 @@ transcribe_status run(transcribe_session *          session,
+     }
+ 
+     bool repeating = false;
+-    while (next_tok != eos_id && static_cast<int32_t>(generated_ids.size()) < gen_budget && cur_past + 1 <= max_n_kv) {
++    while (next_tok != eos_id && static_cast<int32_t>(generated_ids.size()) < gen_budget && cur_past + 1 <= full_kv) {
++        if (cur_past >= max_n_kv) {
++            max_n_kv = full_kv;
++            step_mask.resize(full_kv, mn);
++            if (const auto st = prepare_step(); st != TRANSCRIBE_OK) {
++                return st;
++            }
++        }
+         const int64_t t_i0 = perf_debug ? ggml_time_us() : 0;
+         ggml_backend_tensor_set(sb.input_id_in, &next_tok, 0, sizeof(int32_t));
+         const int32_t pos_val = cur_past;
