@@ -1,7 +1,7 @@
 import time
 
 
-def generate(a, z, known, limit=384, span=7, prefilled=None):
+def generate(a, z, known, limit=384, span=7, prefilled=None, adaptive=False):
     if not 1 <= span <= 32:
         raise ValueError("span")
     if len(z) >= 2048:
@@ -56,7 +56,9 @@ def generate(a, z, known, limit=384, span=7, prefilled=None):
                 cursor = idx + 1
         elif idx >= 0 and item > 100:
             cursor = idx + 1
-            for g in known[cursor : cursor + span - 1]:
+            # One matching token is a weak anchor. Grow only on longer matches.
+            width = min(span, 1 + best) if adaptive else span
+            for g in known[cursor : cursor + width - 1]:
                 guess.append(g)
                 if g == 1773:
                     guess.append(58)

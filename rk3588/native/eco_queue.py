@@ -150,7 +150,7 @@ def work(enc, q, ready, go, fds, reply, fences):
                     try:
                         a = generate(
                             n, prompt(f), known[key], span=int(os.getenv("SPAN", 12)),
-                            prefilled=fences[i % 2]
+                            prefilled=fences[i % 2], adaptive=os.getenv("ADAPTIVE_SPAN")=="1"
                         )
                         reason = rejection(a, float(os.getenv("MIN_ACCEPT", ".75")))
                     except (AssertionError, ArithmeticError) as err:
@@ -220,6 +220,7 @@ if __name__ == "__main__":
                     "SPAN",
                     "LAG",
                     "FENCE_PREFILL",
+                    "ADAPTIVE_SPAN",
                     "FAST_PREFILL",
                     "FAST_STEP",
                     "TILE_STYLE",

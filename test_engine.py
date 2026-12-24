@@ -70,3 +70,11 @@ class TestGuard(unittest.TestCase):
         bad.verify=lambda *args:[151645]
         with self.assertRaises(ArithmeticError):
             generate(bad,[1],[501,502])
+
+class TestAnchor(unittest.TestCase):
+    def test_weak_anchor(self):
+        static = generate(Fake(), [1], [501,777,888,503], span=4)
+        short = generate(Fake(), [1], [501,777,888,503], span=4, adaptive=True)
+        self.assertEqual(static['ids'], short['ids'])
+        self.assertLess(short['guesses'], static['guesses'])
+        self.assertEqual(short['rollback'], 1)

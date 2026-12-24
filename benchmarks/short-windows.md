@@ -39,3 +39,9 @@ Median time for direct passes was 4.524 s (range 3.041–5.344 s). The rejected 
 
 Nine previously examined hard single-microphone clips, 3.24–12.06 s. Same 250/4 policy. Two passed (6.965 and 9.885 s), both exact text matches to the per-clip Q8 baseline. Six candidates were low acceptance, one was rejected early. Four of the six completed low-acceptance texts also matched Q8 exactly. Median candidate-stage time across the nine attempts was 6.590 s, excluding rechecks. No private samples or text are included. Do not use these data to estimate overall meeting accuracy.
 
+
+## Adaptive span pilot
+
+ADAPTIVE_SPAN=1 limits a proposal to the matching suffix length plus one, capped by SPAN. Default off. The goal is to avoid speculative work far beyond a weak alignment point. This changes the acceptance denominator, so a higher pass count cannot by itself establish better accuracy.
+
+With tail 250, span cap 4, unchanged 75% threshold and one replay each, the three selection clips went from 1 direct pass to 2. Both matched Q8 at 4.505 and 6.098 seconds. The difficult nine went from 2 to 4 direct passes (4.680, 6.612, 7.350, 9.937 s). Two were exact text matches. One omitted a repeated syllable and another differed on an uncertain acronym. The short question that inverted polarity at tail 100 was preserved here. These are previously seen clips. Do not auto-commit these candidates without separate semantic testing and fallback.
