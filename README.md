@@ -111,3 +111,21 @@ i9-13900HX，RTX 5070 Ti Laptop 12227 MiB，外接电源，80 W 上限，驱动 
 | ./fast.sh（Q4） | 166 | 12.89% | 232 | 329 |
 
 准确度优先可选 quality.sh。小样本差异不能保证在个人口述上重现。复测需将上述数据集 test.tsv 和 audio/test.tar.gz 分别放在 .lab/zh.tsv 和 .lab/test.tar.gz，执行 python3 accuracy.py 和 python3 accuracy.py --fp16。F16 文件为 handy-computer/moss-transcribe-diarize-gguf 的 MOSS-Transcribe-Diarize-F16.gguf，放在 .lab/F16.gguf，远程机器已准备。
+
+## BF16 CUDA 算子对照
+
+沿用 latency.py 的 30 条整句和 test15.wav，执行 `python3 cuda_compare.py bf16 graph no_pdl no_fusion both auto`。每种配置单独启动进程并预热，依次测 30 条整句和 6 次固定样音。文字变化与首轮默认配置逐条比较。所有配置都使用 BF16 权重，bf16 选项会额外覆盖 cuBLAS 的自动精度选择。
+
+| 运行顺序 | 30 条中位毫秒 | P95 毫秒 | 15 秒样音中位毫秒 | 总编辑距离 | 文字变化条数 |
+|---|---:|---:|---:|---:|---:|
+| 默认 |432|581|388|157|0|
+| 强制 cuBLAS BF16 |427|641|393|171|1|
+| Graph 调度优化 |426|570|384|157|0|
+| 关闭 PDL |420|563|323|157|0|
+| 关闭融合 |351|451|304|157|0|
+| Graph 调度优化和强制 BF16 |323|554|296|171|1|
+| 默认复测 |321|439|300|157|0|
+
+默认配置前后波动明显，不能把顺序测试中的下降都归因于参数调整。可用 `./single.sh --bench 10 .lab/test15.wav` 检查 mel_ms、encode_ms、decode_ms 的中位耗时。各阶段的中位数之和可能不同于整段中位数。
+
+交替复测各 10 轮，15 秒样音中位耗时依次为默认 333、关闭 PDL 297、关闭 PDL 303、默认 300 毫秒。16.12 秒样音分别为 344、328、328、324 毫秒。没有稳定优势，保留默认。最后一轮默认的 15 秒样音特征提取 8.63、编码 59.38、解码 226.21 毫秒。

@@ -22,8 +22,9 @@ def recognize(session, path, baseline=False):
         if len(pcm) != n:
             raise ValueError("Truncated WAV")
     opts = dict(timestamps='segment', diarize='on') if baseline else dict(timestamps='none', diarize='off')
-    text = session.run(pcm, **opts).text.strip()
-    return text, round(1000 * (time.perf_counter() - start), 2)
+    result = session.run(pcm, **opts)
+    text = result.text.strip()
+    return text, round(1000 * (time.perf_counter() - start), 2), result.timings
 
 
 def main():
@@ -44,9 +45,11 @@ def main():
         if a.bench:
             ref = [recognize(s, f, a.baseline) for f in a.files]
             runs = [[recognize(s, f, a.baseline) for f in a.files] for _ in range(a.bench)]
-            for i, (text, warm) in enumerate(ref):
+            for i, (text, warm, _) in enumerate(ref):
                 times = sorted(row[i][1] for row in runs)
                 print(json.dumps(dict(index=i, load_ms=load, warm_ms=warm,
+                    stage_medians_ms={key: round(statistics.median(getattr(row[i][2], key) for row in runs), 2)
+                                      for key in ('mel_ms', 'encode_ms', 'decode_ms')},
                     median_ms=statistics.median(times), p95_ms=times[math.ceil(.95*a.bench)-1],
                     empty=sum(not row[i][0] for row in runs),
                     changed=sum(row[i][0]!=text for row in runs))))
@@ -58,7 +61,7 @@ def main():
             print(json.dumps(dict(ready=True, load_ms=load)), flush=True)
         for f in a.files or (line.rstrip('\n') for line in sys.stdin):
             try:
-                text, ms = recognize(s, f, a.baseline)
+                text, ms, _ = recognize(s, f, a.baseline)
                 print(json.dumps(dict(text=text, ms=ms), ensure_ascii=False), flush=True)
             except (OSError, ValueError, EOFError, wave.Error) as e:
                 print(json.dumps(dict(error=str(e))), flush=True)
