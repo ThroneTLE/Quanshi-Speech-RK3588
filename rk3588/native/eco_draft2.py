@@ -17,14 +17,18 @@ class Draft(Native):
                 and 151600 <= a.vocab_size <= 152500
             ):
                 y = np.ctypeslib.as_array(a.logits, shape=(a.num_tokens, a.vocab_size))
-                self.out.extend(
-                    y[-(1 if self.prefill else a.num_tokens) :].argmax(axis=1).tolist()
-                )
+                scores = y[-(1 if self.prefill else a.num_tokens) :]
+                winners = scores.argmax(axis=1)
+                if not np.isfinite(scores[np.arange(len(winners)), winners]).all():
+                    self.error = True
+                    return 1
+                self.out.extend(winners.tolist())
                 return 1
         return 0
 
     def verify(self, x, first=False):
         self.out = []
+        self.error = False
         self.prefill = first
         i = RKLLMInput()
         i.role = b"user"
@@ -49,7 +53,7 @@ class Draft(Native):
         p.keep_history = 0
         self.runtime.run(i, p)
         if not self.out or self.error:
-            raise RuntimeError("no predictions")
+            raise ArithmeticError("no predictions")
         return self.out
 
 

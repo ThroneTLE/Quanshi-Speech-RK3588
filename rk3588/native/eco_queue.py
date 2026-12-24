@@ -16,6 +16,8 @@ if os.getenv("NPU_ISOLATED") != "1":
     raise SystemExit("Reserve a dedicated test board before setting NPU_ISOLATED=1")
 if not __debug__:
     raise RuntimeError("Use Python without -O")
+if os.environ.get("MOSS_TAIL_FRAMES") is not None:
+    raise SystemExit("Use full-length features for NPU verification and CPU rescue")
 mode = sys.argv[1]
 rounds = int(sys.argv[2])
 if mode != "cpu-native" or rounds < 1:
@@ -50,7 +52,7 @@ def signal(kind, **kw):
     )
 
 
-def work(enc, q, ready, go, fds, reply):
+def work(enc, q, ready, go, fds, reply, fences):
     nth = int(os.getenv("ENC_THREADS", "4"))
     assert 1 <= nth <= 4
     import contextlib
@@ -58,9 +60,8 @@ def work(enc, q, ready, go, fds, reply):
     with contextlib.ExitStack() as stack:
         if not enc and mode == "cpu-native":
             from eco_native import prompt
-            from eco_verify5 import generate
+            from eco_verify5 import generate, rejection
             from eco_draft2 import Draft
-
 
             os.sched_setaffinity(0, list(range(8)))
             n = Draft("moss-native.rkllm", 64)
@@ -130,7 +131,12 @@ def work(enc, q, ready, go, fds, reply):
                     wall=time.monotonic() - t,
                     sha=hashlib.sha256(f.read_bytes()).hexdigest()[:12],
                 )
+                gate = fences[i % 2]
+                gate.clear()
                 q.put(i)
+                # Let high-bandwidth prefill finish before the next encoder starts.
+                if os.getenv("FENCE_PREFILL") == "1" and not gate.wait(160):
+                    raise RuntimeError("prefill timeout")
             else:
                 if q.get(timeout=160) != i:
                     raise RuntimeError("bad job")
@@ -143,21 +149,14 @@ def work(enc, q, ready, go, fds, reply):
                 if not reason:
                     try:
                         a = generate(
-                            n, prompt(f), known[key], span=int(os.getenv("SPAN", 12))
+                            n, prompt(f), known[key], span=int(os.getenv("SPAN", 12)),
+                            prefilled=fences[i % 2]
                         )
-                        if (
-                            a["guesses"] >= 10
-                            and a["accepted"]
-                            < float(os.getenv("MIN_ACCEPT", ".75")) * a["guesses"]
-                        ):
-                            reason = "low_accept"
+                        reason = rejection(a, float(os.getenv("MIN_ACCEPT", ".75")))
                     except (AssertionError, ArithmeticError) as err:
                         reason = "fallback: " + str(err)
                         n.runtime.clear_kv_cache(False)
-                if not reason and os.getenv("STRICT_DRAFT"):
-                    # Reject unexplained low confidence or missing EOS. Never correct a name by forced replacement.
-                    if a["guesses"] < 3 or not a["ids"] or a["ids"][-1] != 151645:
-                        reason = "insufficient_evidence"
+                fences[i % 2].set()  # weak or failed drafts must release the encoder too
                 signal(
                     "native",
                     cpu=time.process_time() - ct,
@@ -190,8 +189,9 @@ if __name__ == "__main__":
     go = mp.Event()
     fds = [os.memfd_create("moss-stage") for _ in range(2)]
     reply = mp.Queue(maxsize=2)
+    fences = [mp.Event(), mp.Event()]
     ps = [
-        mp.Process(target=work, args=(e, q, ready, go, fds, reply))
+        mp.Process(target=work, args=(e, q, ready, go, fds, reply, fences))
         for e in [False, True]
     ]
     for p in ps:
@@ -219,6 +219,7 @@ if __name__ == "__main__":
                     "MQ_SPIN",
                     "SPAN",
                     "LAG",
+                    "FENCE_PREFILL",
                     "FAST_PREFILL",
                     "FAST_STEP",
                     "TILE_STYLE",

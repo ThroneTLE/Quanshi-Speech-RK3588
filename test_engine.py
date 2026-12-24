@@ -51,3 +51,22 @@ class TestDecode(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 measure([p],[sys.executable,"-c","raise SystemExit(1)","{wav}"],1)
 
+
+class TestGuard(unittest.TestCase):
+    def test_reject(self):
+        from rk3588.native.eco_verify5 import rejection
+        for hits, n, reason in [(1,2,"insufficient_evidence"),(2,4,"low_accept"),(3,4,""),(4,3,"insufficient_evidence")]:
+            self.assertEqual(rejection(dict(ids=[1,151645],accepted=hits,guesses=n)),reason)
+        self.assertEqual(rejection(dict(ids=[1],accepted=5,guesses=5)),"invalid_eos")
+
+    def test_fence(self):
+        import threading
+        event=threading.Event()
+        generate(Fake(),[1],[501,502,503],prefilled=event)
+        self.assertTrue(event.is_set())
+
+    def test_special(self):
+        bad=Fake()
+        bad.verify=lambda *args:[151645]
+        with self.assertRaises(ArithmeticError):
+            generate(bad,[1],[501,502])

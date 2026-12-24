@@ -1,10 +1,19 @@
 import time
 
 
-def generate(a, z, known, limit=384, span=7):
+def generate(a, z, known, limit=384, span=7, prefilled=None):
+    if not 1 <= span <= 32:
+        raise ValueError("span")
+    if len(z) >= 2048:
+        raise ArithmeticError("context limit")
     a.runtime.clear_kv_cache(False)
     start = time.monotonic()
-    item = int(a.verify(z, True)[0])
+    first = a.verify(z, True)
+    if not first or not 0 <= int(first[0]) < 151645:
+        raise ArithmeticError("empty or invalid initial token")
+    item = int(first[0])
+    if prefilled is not None:
+        prefilled.set()
     out = [item]
     cursor = 0
     prefill = time.monotonic() - start
@@ -56,6 +65,8 @@ def generate(a, z, known, limit=384, span=7):
         if past + len(guess) >= 2048:
             raise ArithmeticError("context limit")
         preds = a.verify(guess)
+        if any(not 0 <= int(token) <= 151645 for token in preds):
+            raise ArithmeticError("invalid token")
         if len(preds) != len(guess):
             raise ArithmeticError("partial logit callback")
         steps += 1
@@ -87,3 +98,16 @@ def generate(a, z, known, limit=384, span=7):
         guesses=guesses,
         rollback=rollback,
     )
+
+def rejection(a, min_accept=0.75):
+    """Acceptance is evidence about the draft, not calibrated ASR confidence."""
+    if not 0 <= min_accept <= 1:
+        raise ValueError("min_accept")
+    ids = a["ids"]
+    if len(ids)<2 or ids[-1]!=151645 or 151645 in ids[:-1]:
+        return "invalid_eos"
+    if not 0 <= a["accepted"] <= a["guesses"] or a["guesses"]<3:
+        return "insufficient_evidence"
+    if a["accepted"] < min_accept*a["guesses"]:
+        return "low_accept"
+    return ""
