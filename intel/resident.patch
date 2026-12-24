@@ -1,0 +1,45 @@
+diff --git a/examples/cli/asr.cpp b/examples/cli/asr.cpp
+index 2d084d7..51055d2 100644
+--- a/examples/cli/asr.cpp
++++ b/examples/cli/asr.cpp
+@@ -2,6 +2,7 @@
+ // through the public ASR API (transcribe_run, transcribe_run_batch,
+ // transcribe_stream_*), plus the JSONL / text output for them.
+
++#include <iostream>
+ #include "cli.h"
+ #include "transcribe.h"
+ #include "transcribe/parakeet.h"
+@@ -245,8 +246,9 @@ int run_asr_batch(const cli_args & args, std::ofstream * output) {
+         return EXIT_FAILURE;
+     }
+
++    const bool resident = args.batch_file == "-" && args.batch_jsonl && args.batch_size <= 1;
+     std::vector<std::string> wav_paths;
+-    {
++    if (!resident) {
+         std::ifstream fin(args.batch_file);
+         if (!fin) {
+             std::fprintf(stderr, "error: cannot open batch file %s\n", args.batch_file.c_str());
+@@ -263,7 +265,7 @@ int run_asr_batch(const cli_args & args, std::ofstream * output) {
+             }
+         }
+     }
+-    if (wav_paths.empty()) {
++    if (!resident && wav_paths.empty()) {
+         std::fprintf(stderr, "error: batch file is empty\n");
+         return EXIT_FAILURE;
+     }
+@@ -506,8 +508,10 @@ int run_asr_batch(const cli_args & args, std::ofstream * output) {
+             }
+         }
+     } else {
+-        for (size_t i = 0; i < wav_paths.size(); ++i) {
+-            const std::string & wav = wav_paths[i];
++        for (size_t i = 0; resident || i < wav_paths.size(); ++i) {
++            std::string request;
++            if (resident && !std::getline(std::cin, request)) break;
++            const std::string & wav = resident ? request : wav_paths[i];
+
+             std::vector<float> pcm;
+             std::string        wav_err;

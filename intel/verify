@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Compare full-window runs without writing any transcripts to disk."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+root = Path(__file__).resolve().parents[1]
+samples = root / ".local/src/samples"
+paths = sys.argv[1:] or [samples / f"{s}.wav" for s in ("zh-short", "zh-long", "jfk")]
+env = os.environ.copy()
+for key in ("QUANSHI_XMX", "QUANSHI_SERIAL", "QUANSHI_FAST"):
+    env.pop(key, None)
+
+
+def measure(label, **options):
+    start = time.monotonic()
+    run = subprocess.run([root / "intel/transcribe", "--json", *paths],
+                         env={**env, **options}, stdout=subprocess.PIPE, check=True)
+    rows = list(map(json.loads, run.stdout.splitlines()))
+    if len(rows) != len(paths) or any("error" in r for r in rows):
+        raise RuntimeError("incomplete result")
+    print(f"{label} {time.monotonic()-start:.2f}s", flush=True)
+    return rows
+
+
+baseline = measure("serial", QUANSHI_SERIAL="1")
+for label, options in [("pipeline", {}), ("matrix", {"QUANSHI_XMX": "1"})]:
+    output = measure(label, **options)
+    for i, (a, b) in enumerate(zip(baseline, output)):
+        diff = [k for k in ("text", "segments", "speakers", "raw_text")
+                if a.get(k) != b.get(k)]
+        print(i, label, diff or "identical", flush=True)
+        if label == "pipeline" and diff:
+            raise SystemExit("pipeline changed output")

@@ -1,0 +1,13 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 2d0ca69..e462585 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -17684,6 +17684,8 @@ bool ggml_vk_device_is_supported(const vk::PhysicalDevice & vkdev) {
+ }
+
+ bool ggml_vk_khr_cooperative_matrix_support(const vk::PhysicalDeviceProperties& props, const vk::PhysicalDeviceDriverProperties& driver_props, vk_device_architecture arch) {
++    if (props.vendorID == VK_VENDOR_ID_INTEL && props.deviceID == 0x7d51 &&
++        driver_props.driverID == vk::DriverId::eIntelOpenSourceMESA && getenv("QUANSHI_XMX")) return true;
+     switch (props.vendorID) {
+     case VK_VENDOR_ID_INTEL:
+         // Only allowing Xe2/Xe3 GPU and integrated Xe GPUs at the moment since older hardware (ex. Arc A770) has performance regressions.

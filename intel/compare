@@ -7,6 +7,6 @@ fi
 for input in "$@"; do
   for fast in 0 1; do
     echo "QUANSHI_FAST=$fast $input"
-    time QUANSHI_FAST=$fast ./intel/transcribe "$input"
+    time if (( fast )); then ./intel/transcribe --fast "$input"; else ./intel/transcribe "$input"; fi
   done
 done

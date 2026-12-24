@@ -1,16 +1,60 @@
 diff --git a/src/arch/moss/model.cpp b/src/arch/moss/model.cpp
-index 5c0893e..9095e7c 100644
+index 5c0893e..729fb1c 100644
 --- a/src/arch/moss/model.cpp
 +++ b/src/arch/moss/model.cpp
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,8 @@
  // (30s Whisper chunks concatenated before the merge); decode reuses the shared
  // causal_lm Qwen3 driver (see arch/qwen3_asr for the sibling design).
 
 +#include <cstdlib>
++#include <future>
  #include "causal_lm/causal_lm.h"
  #include "decoder.h"
  #include "diarize.h"
-@@ -566,6 +567,21 @@ transcribe_status encode_one(MossSession *        cc,
+@@ -546,6 +548,19 @@ transcribe_status encode_one(MossSession *        cc,
+     std::vector<float> concat_trim;  // [d_model, T_trim] column-major (d innermost)
+     int                T_trim_total = 0;
+
++    // Only the CPU frontend runs ahead. Its private buffer outlives the
++    // async task even on an early return (future destroyed before storage).
++    std::vector<float> next_mel;
++    int next_nm = 0, next_nf = 0;
++    auto frontend = [&](int offset, std::vector<float> & dst, int & rows, int & cols) {
++        const int len = std::min(n_chunk, n_samples - offset);
++        std::vector<float> samples(static_cast<size_t>(n_chunk), 0.0f);
++        std::memcpy(samples.data(), pcm + offset, static_cast<size_t>(len) * sizeof(float));
++        return cm->mel->compute(samples.data(), samples.size(), dst, rows, cols, cc->n_threads);
++    };
++    std::future<transcribe_status> pending;
++    const bool pipeline = std::getenv("QUANSHI_SERIAL") == nullptr;
++
+     for (int start = 0; start < n_samples; start += n_chunk) {
+         const int real_len  = std::min(n_chunk, n_samples - start);
+         const int token_len = audio_token_length(real_len, hp);
+@@ -554,18 +569,36 @@ transcribe_status encode_one(MossSession *        cc,
+             return TRANSCRIBE_ERR_GGUF;
+         }
+
+-        // Pad chunk to n_chunk samples (zeros) — matches processing._pad_or_trim_audio.
+-        std::vector<float> chunk(static_cast<size_t>(n_chunk), 0.0f);
+-        std::memcpy(chunk.data(), pcm + start, static_cast<size_t>(real_len) * sizeof(float));
+-
+-        int           nm = 0, nf = 0;
++        int nm = 0, nf = 0;
+         const int64_t t_mel0 = ggml_time_us();
+-        if (const transcribe_status mst =
+-                cm->mel->compute(chunk.data(), static_cast<size_t>(n_chunk), cc->mel_buf, nm, nf, cc->n_threads);
+-            mst != TRANSCRIBE_OK) {
++        transcribe_status mst;
++        if (pending.valid()) {
++            mst = pending.get();
++            cc->mel_buf.swap(next_mel);
++            nm = next_nm;
++            nf = next_nf;
++        } else {
++            mst = frontend(start, cc->mel_buf, nm, nf);
++        }
++        if (mst != TRANSCRIBE_OK) {
              log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "moss encode: mel compute failed (%s)", transcribe_status_string(mst));
              return mst;
          }
@@ -32,3 +76,16 @@ index 5c0893e..9095e7c 100644
          mel_us += ggml_time_us() - t_mel0;
 
          if (dumps && start == 0 && transcribe::debug::enabled()) {
+@@ -589,6 +622,12 @@ transcribe_status encode_one(MossSession *        cc,
+         ggml_backend_tensor_set(eb.mel_in, cc->mel_buf.data(), 0, cc->mel_buf.size() * sizeof(float));
+         transcribe::configure_sched_n_threads(cc->sched, cc->n_threads);
+
++        if (pipeline && n_samples - start > n_chunk) {
++            pending = std::async(std::launch::async | std::launch::deferred,
++                                 [&, offset = start + n_chunk] {
++                return frontend(offset, next_mel, next_nm, next_nf);
++            });
++        }
+         const int64_t t_enc0 = ggml_time_us();
+         if (ggml_backend_sched_graph_compute(cc->sched, eb.graph) != GGML_STATUS_SUCCESS) {
+             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "moss encode: encoder graph compute failed");

@@ -1,27 +1,135 @@
-#!/usr/bin/env bash
-set -euo pipefail
-root=$(cd "$(dirname "$0")/../.local" && pwd)
-export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/intel_icd.json
-if [[ ${1:-} == --fast ]]; then
-  export QUANSHI_FAST=1
-  shift
-fi
-if (( $# == 0 )); then
-  echo "用法: $0 [--fast] 音频文件 [更多音频文件 ...]" >&2
-  exit 2
-fi
-tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
-files=()
-for input in "$@"; do
-  [[ -f $input ]] || { echo "找不到文件 $input" >&2; exit 1; }
-  out="$tmp/${#files[@]}.wav"
-  ffmpeg -nostdin -v error -i "$(realpath -- "$input")" -vn -ac 1 -ar 16000 -c:a pcm_s16le "$out"
-  echo "$out ← $input" >&2
-  files+=("$out")
-done
-if (( ${#files[@]} > 1 )); then
-  printf '%s\n' "${files[@]}" > "$tmp/list"
-  files=(--batch "$tmp/list")
-fi
-"$root/build/bin/transcribe-cli" -m "$root/moss.gguf" --backend vulkan --threads "${QUANSHI_THREADS:-2}" --diarize --timestamps segment "${files[@]}"
+#!/usr/bin/env python3
+"""Local MOSS worker with bounded lookahead and no audio splitting."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import wave
+
+ROOT = Path(__file__).resolve().parents[1] / ".local"
+
+
+def prepare(name, path):
+    source = Path(name).resolve(strict=True)
+    if not source.is_file():
+        raise ValueError(f"需要普通文件 {source}")
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", source,
+                    "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", path],
+                   check=True, stdin=subprocess.DEVNULL)
+    with wave.open(str(path), "rb") as wav:
+        if not wav.getnframes():
+            raise ValueError(f"音频为空 {source}")
+        while data := wav.readframes(65536):
+            if data.count(0) != len(data):
+                return False
+    return True
+
+
+def read_result(proc):
+    line = proc.stdout.readline()
+    if not line:
+        raise RuntimeError("推理进程意外退出")
+    return json.loads(line)
+
+
+def worker(args):
+    env = dict(os.environ, VK_DRIVER_FILES="/usr/share/vulkan/icd.d/intel_icd.json")
+    env["QUANSHI_FAST"] = str(int(args.fast))
+    cmd = [ROOT / "build/bin/transcribe-cli", "-m", ROOT / "moss.gguf",
+           "--backend", "vulkan", "--threads", env.get("QUANSHI_THREADS", "2"),
+           "--diarize", "--timestamps", "segment", "--batch", "-", "--batch-jsonl"]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            text=True, encoding="utf8", env=env)
+    try:
+        if read_result(proc).get("type") != "batch_header":
+            raise RuntimeError("引擎未就绪，请重新运行 intel/setup")
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    return proc
+
+
+def emit(row, args):
+    if args.json:
+        print(json.dumps(row, ensure_ascii=False), flush=True)
+        return
+    print(row["file"], file=sys.stderr)
+    if row.get("silence"):
+        print("[静音]", flush=True)
+    print("text:", row["text"], flush=True)
+    for s in row.get("segments", []):
+        print(f'  [{s["t0_ms"]/1000:.2f} -> {s["t1_ms"]/1000:.2f}] '
+              f'S{s.get("speaker_id", 0)}: {s["text"]}', flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fast", action="store_true", help="缩短尾部填充，可能改变识别")
+    parser.add_argument("--resident", action="store_true", help="从标准输入逐行读取文件路径")
+    parser.add_argument("--json", action="store_true", help="每个文件输出一行 JSON")
+    parser.add_argument("files", nargs="*")
+    args = parser.parse_args()
+    if not args.files and not args.resident:
+        parser.error("请提供录音文件或使用 --resident")
+    proc = None
+    failed = False
+    try:
+        with TemporaryDirectory() as tmp, ThreadPoolExecutor(max_workers=1) as pool:
+            def submit(i, name):
+                path = Path(tmp) / f"{i}.wav"
+                return name, path, pool.submit(prepare, name, path)
+
+            def jobs():
+                if args.files:
+                    current = submit(0, args.files[0])
+                    for i, name in enumerate(args.files[1:], 1):
+                        following = submit(i, name)
+                        yield current
+                        current = following
+                    yield current
+                if args.resident:
+                    for i, line in enumerate(sys.stdin, len(args.files)):
+                        if name := line.rstrip("\r\n"):
+                            yield submit(i, name)
+
+            if args.resident:
+                proc = worker(args)
+                print("模型已就绪，每行输入一个文件路径，Ctrl+D 退出", file=sys.stderr)
+            for name, path, future in jobs():
+                try:
+                    if future.result():
+                        row = dict(text="", segments=[], speakers=[], silence=True)
+                    else:
+                        if proc is None:
+                            proc = worker(args)
+                        print(path, file=proc.stdin, flush=True)
+                        row = read_result(proc)
+                        if row.get("file") != str(path):
+                            raise RuntimeError("返回文件与请求不匹配")
+                except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+                    row = dict(text="", error=str(exc))
+                finally:
+                    path.unlink(missing_ok=True)
+                row["file"] = name
+                if row.get("error"):
+                    print(name, row["error"], file=sys.stderr)
+                    failed = True
+                emit(row, args)
+    finally:
+        if proc:
+            try:
+                proc.stdin.close()
+                proc.wait(timeout=5)
+            except (BrokenPipeError, subprocess.TimeoutExpired):
+                proc.kill()
+                proc.wait()
+    return int(failed or (proc is not None and proc.returncode != 0))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
