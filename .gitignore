@@ -6,8 +6,6 @@
 *.f32
 *.gguf
 *.safetensors
-*.rknn
-*.rkllm
 *.so*
 *.dll
 *.exe
@@ -23,3 +21,4 @@ local/
 build/
 __pycache__/
 *.pyc
+.lab/
