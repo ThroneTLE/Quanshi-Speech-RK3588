@@ -34,3 +34,8 @@ The 250-frame tail and span 4 were selected on A/B/C, then evaluated once on 12 
 
 Median time for direct passes was 4.524 s (range 3.041–5.344 s). The rejected candidate took 4.607 s before any recheck. No rejected output was saved as final. These times exclude endpointing, queueing, database writes, display and rejected-clip rescue.
 
+
+## Far-field stress check
+
+Nine previously examined hard single-microphone clips, 3.24–12.06 s. Same 250/4 policy. Two passed (6.965 and 9.885 s), both exact text matches to the per-clip Q8 baseline. Six candidates were low acceptance, one was rejected early. Four of the six completed low-acceptance texts also matched Q8 exactly. Median candidate-stage time across the nine attempts was 6.590 s, excluding rechecks. No private samples or text are included. Do not use these data to estimate overall meeting accuracy.
+
