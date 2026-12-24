@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Local MOSS worker with bounded lookahead and no audio splitting."""
+"""整段识别，逐条处理。"""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -44,9 +43,17 @@ def worker(args):
     env.pop("QUANSHI_PER_REQUEST", None)
     if args.guarded:
         env["QUANSHI_PER_REQUEST"] = "1"
+    if args.hybrid:
+        env["QUANSHI_HYBRID"] = "1"
+        env.setdefault("QUANSHI_THREADS", "10")
+        env["QUANSHI_SERIAL"] = "1"
     cmd = [ROOT / "build/bin/transcribe-cli", "-m", ROOT / "moss.gguf",
            "--backend", "vulkan", "--threads", env.get("QUANSHI_THREADS", "2"),
            "--diarize", "--timestamps", "segment", "--batch", "-", "--batch-jsonl"]
+    if args.hybrid:
+        cores = sorted(os.sched_getaffinity(0).intersection(range(12)))
+        if cores:
+            cmd = ["taskset", "-c", ",".join(map(str, cores)), *cmd]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             text=True, encoding="utf8", env=env)
     try:
@@ -126,6 +133,7 @@ def emit(row, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--hybrid", action="store_true", help="Intel 核显编码，CPU 解码")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--guarded", action="store_true", help="短句试用快速模式，异常或高风险文本重跑完整窗口")
     modes.add_argument("--fast", action="store_true", help="缩短尾部填充，可能改变识别")
@@ -139,30 +147,21 @@ def main():
     proc = None
     failed = False
     try:
-        with TemporaryDirectory() as tmp, ThreadPoolExecutor(max_workers=1) as pool:
-            def submit(i, name):
-                path = Path(tmp) / f"{i}.wav"
-                return name, path, pool.submit(prepare, name, path)
-
+        with TemporaryDirectory() as tmp:
             def jobs():
-                if args.files:
-                    current = submit(0, args.files[0])
-                    for i, name in enumerate(args.files[1:], 1):
-                        following = submit(i, name)
-                        yield current
-                        current = following
-                    yield current
+                yield from args.files
                 if args.resident:
-                    for i, line in enumerate(sys.stdin, len(args.files)):
+                    for line in sys.stdin:
                         if name := line.rstrip("\r\n"):
-                            yield submit(i, name)
+                            yield name
 
             if args.resident:
                 proc = worker(args)
                 print("模型已就绪，每行输入一个文件路径，Ctrl+D 退出", file=sys.stderr)
-            for name, path, future in jobs():
+            for i, name in enumerate(jobs()):
+                path = Path(tmp) / f"{i}.wav"
                 try:
-                    if future.result():
+                    if prepare(name, path):
                         row = dict(text="", segments=[], speakers=[], silence=True)
                     else:
                         if proc is None:

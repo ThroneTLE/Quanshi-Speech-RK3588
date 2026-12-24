@@ -13,9 +13,11 @@ import time
 api = runpy.run_path(str(Path(__file__).with_name("transcribe")))
 parser = argparse.ArgumentParser(description="逐条测量预录音频转文字耗时")
 parser.add_argument("files", nargs="+")
-parser.add_argument("--guarded", action="store_true")
+parser.add_argument("--hybrid", action="store_true")
+modes = parser.add_mutually_exclusive_group()
+modes.add_argument("--fast", action="store_true")
+modes.add_argument("--guarded", action="store_true")
 args = parser.parse_args()
-args.fast = False
 os.environ.pop("QUANSHI_XMX", None)
 os.environ["QUANSHI_SERIAL"] = "1"
 clock = time.perf_counter
@@ -35,7 +37,7 @@ try:
                 sys.exit(row["error"])
             print(row["text"], flush=True)
             times.append(clock()-start)
-            mode = row.get("fallback", "短窗口" if row.get("short_window") else "完整窗口")
+            mode = row.get("fallback", "短窗口" if args.fast or row.get("short_window") else "完整窗口")
             print(f"{source} {times[-1]:.3f} 秒 {mode}", file=sys.stderr, flush=True)
             path.unlink()
 finally:

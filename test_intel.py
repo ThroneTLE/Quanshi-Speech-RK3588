@@ -82,3 +82,23 @@ class Scoring(unittest.TestCase):
         self.assertEqual(dist("天气不错", "天气错"), 1)
         self.assertEqual(dist("十一", "11"), 2)
         self.assertEqual(dist("测试", "测式啊"), 2)
+
+
+class SequentialInput(unittest.TestCase):
+    def test_finish_before_next_input(self):
+        from unittest.mock import patch, MagicMock
+        import sys
+        main = runpy.run_path(str(CLI))["main"]
+        events = []
+        proc = MagicMock()
+        proc.returncode = 0
+        main.__globals__.update(
+            worker=lambda args: proc,
+            prepare=lambda name, path: events.append(("read", name)),
+            recognize=lambda *args: {"text": "ok"},
+            emit=lambda row, args: events.append(("done", row["file"])),
+        )
+        with patch.object(sys, "argv", [str(CLI), "--hybrid", "first", "second"]):
+            self.assertEqual(main(), 0)
+        self.assertEqual(events, [("read", "first"), ("done", "first"),
+                                  ("read", "second"), ("done", "second")])

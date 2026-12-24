@@ -23,3 +23,14 @@ for source, field in [('ai','text'), ('fl','raw_transcription')]:
         Path(name).write_bytes(data)
         manifest[name] = dict(row=idx, key=key, text=text)
 Path("manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2))
+
+# Separate latency checks. Keep these outside the original CER manifest.
+extra = {}
+for idx, data, text, n in con.execute("""
+    select file_row_number, audio.bytes, raw_transcription, num_samples
+    from read_parquet('fl.parquet', file_row_number=true)
+    where file_row_number in (2,3,5,6) order by file_row_number
+""").fetchall():
+    Path(f"extra{idx:04d}.wav").write_bytes(data)
+    extra[idx] = dict(text=text, duration=n/16000)
+Path("extra.json").write_text(json.dumps(extra,ensure_ascii=False))
