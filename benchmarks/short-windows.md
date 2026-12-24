@@ -61,3 +61,7 @@ One real 4.50 s clip (R) and a 3.12 s synthetic clip (S). Repeated the real clip
 | short performance boost | 12.754 / 12.287 / 12.751 | 10.082 / 9.612 / 10.046 | 21.3% |
 
 The boost settings cover CPU, DMC and NPU governors; no NPU inference ran inside the CPU benchmark. No claim about board-level power.
+
+### DMC-only check
+
+With only the DRAM controller temporarily set to performance, 3-thread R/S/R took 17.056 / 12.422 / 12.984 s. Four threads took 11.808 / 9.972 / 10.413 s (32.193 s combined, compared with 45.157 s automatic or 29.740 s under the broader boost). Outputs matched within the trial. System load and run order varied. Restore automatic governors after measurement. Do not assume an energy saving from latency alone.
