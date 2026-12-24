@@ -14,3 +14,5 @@ if [[ ! -f model.gguf ]]; then
     mv model.gguf.part model.gguf
 fi
 echo '6bc3afe18c18ceec90f8c7e22300942db27ff0549c08f8e864f7168866445944  model.gguf' | sha256sum -c -
+
+../setup_bf16.sh

@@ -37,5 +37,5 @@ if __name__ == '__main__':
         refs[name] = clean(text)
     files = sorted(Path('.lab/accuracy').glob('*.wav'))
     assert len(files) == 30
-    for command in ['./quality.sh','./single.sh','./fast.sh','./bf16.sh']:
+    for command in ['./quality.sh','./q8.sh','./fast.sh','./bf16.sh']:
         measure(command, files, refs)

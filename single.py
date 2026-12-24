@@ -28,7 +28,7 @@ def recognize(session, path, baseline=False):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--model', default='.lab/model.gguf')
+    p.add_argument('--model', default='.lab/BF16.gguf')
     p.add_argument('--threads', type=int, default=16)
     p.add_argument('--bench', type=int, default=0)
     p.add_argument('--baseline', action='store_true')

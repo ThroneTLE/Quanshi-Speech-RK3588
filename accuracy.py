@@ -39,7 +39,7 @@ def main():
             name = Path(member.name).name
             if member.isfile() and name in refs:
                 subprocess.run(['ffmpeg','-loglevel','error','-y','-i','pipe:0','-ar','16000','-ac','1','-c:a','pcm_s16le',str(root/name)],input=archive.extractfile(member).read(),check=True)
-    for script in (['./single.sh --model .lab/F16.gguf'] if '--fp16' in sys.argv else ['./single.sh','./fast.sh']):
+    for script in (['./single.sh --model .lab/F16.gguf'] if '--fp16' in sys.argv else ['./q8.sh','./fast.sh']):
         with subprocess.Popen(script.split(),stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as p:
             assert json.loads(p.stdout.readline())['ready']
             errors, times = [], []

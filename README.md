@@ -2,7 +2,7 @@
 
 ## 准确度优先，单条 1 秒以内
 
-推荐 ./bf16.sh 常驻。官方权重 dtype 为 bfloat16，此处使用同精度 GGUF 转换版。新机运行 ./setup.sh 后运行 ./setup_bf16.sh。执行 python3 latency.py 前准备四种权重、accuracy.py 的 30 个测试文件和 bench_single.sh 的 test15.wav。
+默认 ./single.sh 与 ./bf16.sh 均用 BF16 常驻。官方权重 dtype 为 bfloat16，此处使用同精度 GGUF 转换版。新机运行 ./setup.sh。执行 python3 latency.py 前准备四种权重、accuracy.py 的 30 个测试文件和 bench_single.sh 的 test15.wav。
 
 下表为预热后从提交本地路径到收到完整 JSON 的毫秒数。整句组用 30 条 12–18 秒普通话，另重复同一条 15 秒录音 10 次。每次只处理一个文件。各组均无超时，不能保证其他输入都在 1 秒内。
 
@@ -15,11 +15,11 @@
 
 ## 十几秒录音整段识别
 
-在这台机器上已准备好 Q8 和 Q4。新机器先运行 ./setup.sh 和 ./setup_fast.sh。输入单声道 PCM16、16 kHz WAV，最长 30 秒。每条录音只调用一次 session.run，保留本条完整上下文，不带入上一条录音。输出纯文字，不保留时间和说话人标签。MOSS 内部仍生成这些标记。
+在这台机器上已准备好 BF16、FP16、Q8 和 Q4。新机器先运行 ./setup.sh 和 ./setup_fast.sh。输入单声道 PCM16、16 kHz WAV，最长 30 秒。每条录音只调用一次 session.run，保留本条完整上下文，不带入上一条录音。输出纯文字，不保留时间和说话人标签。MOSS 内部仍生成这些标记。
 
 ```bash
 ./fast.sh                  # Q4 常驻，预热后按行输入 WAV 路径
-./single.sh                # Q8 常驻
+./single.sh                # BF16 常驻，Q8 对照用 ./q8.sh
 ./fast.sh /path/clip.wav   # 单次启动，另有加载开销
 ```
 
@@ -28,8 +28,8 @@
 i9-13900HX 上默认绑定逻辑 CPU 0–15，16 线程。PIN_P_CORES=0 可关闭绑定。保留 Flash Attention。以下命令可复测，依赖 ffmpeg。
 
 ```bash
-PIN_P_CORES=0 ./bench_single.sh --threads 12 --baseline
-./bench_single.sh
+PIN_P_CORES=0 ./bench_single.sh --model .lab/model.gguf --threads 12 --baseline
+./bench_single.sh --model .lab/model.gguf
 ./bench_single.sh --model .lab/Q4_K_M.gguf
 python3 bench_idle.py .lab/test15.wav --fast
 ```
@@ -107,7 +107,7 @@ i9-13900HX，RTX 5070 Ti Laptop 12227 MiB，外接电源，80 W 上限，驱动 
 | 常驻入口 | 编辑距离 | 字错率 | 中位毫秒 | P95 毫秒 |
 |---|---:|---:|---:|---:|
 | ./quality.sh（F16） | 157 | 12.19% | 400 | 614 |
-| ./single.sh（Q8） | 171 | 13.28% | 251 | 388 |
+| ./q8.sh（Q8） | 171 | 13.28% | 251 | 388 |
 | ./fast.sh（Q4） | 166 | 12.89% | 232 | 329 |
 
 准确度优先可选 quality.sh。小样本差异不能保证在个人口述上重现。复测需将上述数据集 test.tsv 和 audio/test.tar.gz 分别放在 .lab/zh.tsv 和 .lab/test.tar.gz，执行 python3 accuracy.py 和 python3 accuracy.py --fp16。F16 文件为 handy-computer/moss-transcribe-diarize-gguf 的 MOSS-Transcribe-Diarize-F16.gguf，放在 .lab/F16.gguf，远程机器已准备。
