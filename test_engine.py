@@ -4,7 +4,7 @@ import tempfile
 import wave
 from pathlib import Path
 from bench import measure
-from rk3588.native.eco_verify5 import generate
+from verify import generate
 
 
 class Fake:
@@ -54,7 +54,7 @@ class TestDecode(unittest.TestCase):
 
 class TestGuard(unittest.TestCase):
     def test_reject(self):
-        from rk3588.native.eco_verify5 import rejection
+        from verify import rejection
         for hits, n, reason in [(1,2,"insufficient_evidence"),(2,4,"low_accept"),(3,4,""),(4,3,"insufficient_evidence")]:
             self.assertEqual(rejection(dict(ids=[1,151645],accepted=hits,guesses=n)),reason)
         self.assertEqual(rejection(dict(ids=[1],accepted=5,guesses=5)),"invalid_eos")

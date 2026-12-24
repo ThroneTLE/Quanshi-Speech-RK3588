@@ -7,7 +7,6 @@
 *.gguf
 *.safetensors
 *.rknn
-*.rkllm
 *.so*
 *.dll
 *.exe

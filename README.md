@@ -1,36 +1,18 @@
-# Quanshi Speech · MOSS 嵌入式语音推理优化
+# Quanshi Speech · Intel 核显离线转写
 
-源于 Quanshi 个人录音项目。这个独立研究仓库集中讨论 [MOSS-Transcribe-Diarize](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize) 的推理效率、语义保真和端侧资源占用。无需私有仓库权限即可阅读源码、跑单元测试和贡献基准。
+为 Core Ultra 5 225H 和 Mesa Intel Vulkan 驱动配置的 MOSS 中英双语转写工具。使用 Q8_0 权重，支持说话人标记和分段时间戳。音频在本机处理。
 
-| 入口 | 研究内容 |
-|---|---|
-| [ARM 自定义算子](rk3588/ecoG.patch) | GGML Q8 点积、NEON SDOT、4×8 微内核、缓存分块、线程等待和激活优化 |
-| [编码器特征接口](rk3588/features.patch) | 导出和复用音频编码特征，整段重解码时跳过重复编码 |
-| [RKLLM 转换](rk3588/convert.py) | 使用已准备的解码器做 W8A8 量化，目标 RK3588 三颗 NPU 核 |
-| [异构流水线](rk3588/native/eco_queue.py) | CPU 编码、双缓冲、NPU 解码、异常回退 |
-| [候选验证](rk3588/native/eco_verify5.py) | 逐位置验证、KV 回滚、提前拒绝 |
-| [分组器](plan.py) | 按时间与来源边界规划短句，避免填充浪费 |
-| [跨设备协作](CONTRIBUTING.md) | RTX 5070 Laptop、Redmi 手机及其他平台的比较方法 |
+首次部署请查看 [安装要求和测试数据](intel/README.md)。已部署的机器可直接执行转写命令。
 
-## 先跑不依赖模型的测试
+```bash
+./intel/setup
+./intel/transcribe "会议.m4a"
+./intel/transcribe --fast "语音留言.mp3"
+./intel/transcribe a.wav b.wav
+```
 
-Python 3.10+ 在本目录执行 `python -B -m unittest -v`。涵盖分组边界、模拟解码器的候选命中与回滚、上下文限制及外部命令计时。模拟测试不能验证实际驱动行为。
+普通模式保留上游完整的 30 秒编码窗口。快速模式在梅尔特征归一化后，按实际长度保留至少 2.5 秒尾部填充并向上对齐到 64 帧，最多保留原窗口长度。它只缩短末尾不满 30 秒的窗口，主要适用于短语音。注意力计算的输入发生变化，可能影响文本、说话人和时间戳。重要录音建议使用普通模式。
 
-## 研究基线
+运行 `./intel/compare` 对比两种模式，也可传入自己的文件。运行 `./intel/bench` 比较线程数和 CPU 基线。运行 `python3 -B -m unittest` 检查辅助工具。
 
-Orange Pi 5 Max 上，之前的 CPU 常驻编码加 RKLLM W8A8 实验测得以下结果。优化配置为 4 个 A76、3 个 NPU 核、48×16 分块、128 次短等待、12 个位置的候选窗口。结果来自拆分公开仓库之前的实验。未随附评测语音、逐字结果或模型，尚未在公开适配后的整套脚本上重跑。
-
-| 输入 | 音频秒 | 耗时秒 | 吞吐 |
-|---|---:|---:|---:|
-| 12 条合成短句循环分组，两轮 | 617.232 | 275.962 | 2.237× |
-| 同一 28.752 秒片段重复 22 次 | 632.544 | 284.289 | 2.225× |
-| 长短交替 | 132.264 | 73.844 | 1.791× |
-| 5 条困难语音均触发回退 | 73.841 | 119.977 | 0.615× |
-
-计时从进程就绪到最后结果，包括队列填充、排空和回退，不含载入、草稿生成、写库。分组可能改变语义和时间戳，未验证普遍无损或持续实时。主观评价应核查关键含义，另报同音异写。未测整机功耗。
-
-## 复现实验
-
-见 [RK3588 环境和补丁](rk3588/README.md)。本项目发布自研代码及增量补丁，未包含官方 SDK、私有设备配置、模型权重、训练数据和用户录音。可单独运行基准工具。NPU 路径需要额外的厂商运行库、模型转换产物、Python 适配器及嵌入文件。
-
-本项目新增代码使用 [MIT](LICENSE)。上游代码保留 [GGML](licenses/ggml.txt) 与 [transcribe.cpp](licenses/transcribe.cpp.txt) 版权声明。外部模型、工具包及数据各自遵循原许可。
+推理引擎基于 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp)，固定版本见 intel/setup。补丁位于 intel/fast.patch。上游许可见 licenses 目录，模型许可为 Apache-2.0。

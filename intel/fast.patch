@@ -1,0 +1,34 @@
+diff --git a/src/arch/moss/model.cpp b/src/arch/moss/model.cpp
+index 5c0893e..9095e7c 100644
+--- a/src/arch/moss/model.cpp
++++ b/src/arch/moss/model.cpp
+@@ -5,6 +5,7 @@
+ // (30s Whisper chunks concatenated before the merge); decode reuses the shared
+ // causal_lm Qwen3 driver (see arch/qwen3_asr for the sibling design).
+
++#include <cstdlib>
+ #include "causal_lm/causal_lm.h"
+ #include "decoder.h"
+ #include "diarize.h"
+@@ -566,6 +567,21 @@ transcribe_status encode_one(MossSession *        cc,
+             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "moss encode: mel compute failed (%s)", transcribe_status_string(mst));
+             return mst;
+         }
++        // Optional short-clip path. Keep the original mel normalization,
++        // then pack each channel with 2.5 seconds of trailing context.
++        const char * fast = std::getenv("QUANSHI_FAST");
++        if (fast && std::strcmp(fast, "1") == 0 && nf == 3000 && n_chunk == 480000 &&
++            nm > 0 && cc->mel_buf.size() == static_cast<size_t>(nm) * nf) {
++            const int keep = ((real_len + 159) / 160 + 250 + 63) / 64 * 64;
++            if (keep < nf && keep >= token_len * merge * 2) {
++                float * data = cc->mel_buf.data();
++                for (int m = 1; m < nm; ++m) {
++                    std::memmove(data + m * keep, data + m * nf, keep * sizeof(float));
++                }
++                nf = keep;
++                cc->mel_buf.resize(static_cast<size_t>(nm) * nf);
++            }
++        }
+         mel_us += ggml_time_us() - t_mel0;
+
+         if (dumps && start == 0 && transcribe::debug::enabled()) {

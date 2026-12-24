@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if (( $# == 0 )); then
+  set -- .local/src/samples/{zh-short,jfk,fleurs-zh}.wav
+fi
+for input in "$@"; do
+  for fast in 0 1; do
+    echo "QUANSHI_FAST=$fast $input"
+    time QUANSHI_FAST=$fast ./intel/transcribe "$input"
+  done
+done

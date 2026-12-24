@@ -15,7 +15,7 @@ python resident.py --backend cuda --model model.gguf --repeat 3 a.wav b.wav
 
 ## Redmi 手机
 
-建议分支 perf/redmi-android。先确认实际型号、SoC、系统版本、可用内存、ABI 和可用后端。先测 ARM64 CPU，再单独验证 Vulkan 或平台加速后端。不要直接应用绑定 RK3588 核心编号和 Linux 环境的补丁。手机尚未实测。
+建议分支 perf/redmi-android。先确认实际型号、SoC、系统版本、可用内存、ABI 和可用后端。先测 ARM64 CPU，再单独验证 Vulkan 或平台加速后端。手机尚未实测。
 
 在能运行 Python 的本机环境，可用下列通用计时器包装自己的本地命令。替换 your-asr 和参数，保留 {wav} 占位。只运行可信程序。每个进程必须等待推理真正完成并以退出码表示成功。
 
