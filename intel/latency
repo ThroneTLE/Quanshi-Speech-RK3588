@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Measure file-to-final-text latency with one outstanding request."""
+import argparse
+import os
+from pathlib import Path
+import runpy
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+api = runpy.run_path(str(Path(__file__).with_name("transcribe")))
+parser = argparse.ArgumentParser(description="逐条测量预录音频转文字耗时")
+parser.add_argument("files", nargs="+")
+parser.add_argument("--guarded", action="store_true")
+args = parser.parse_args()
+args.fast = False
+os.environ.pop("QUANSHI_XMX", None)
+os.environ["QUANSHI_SERIAL"] = "1"
+clock = time.perf_counter
+start = clock()
+proc = api["worker"](args)
+print(f"模型启动 {clock()-start:.3f} 秒", file=sys.stderr)
+times = []
+try:
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, source in enumerate(args.files):
+            path = Path(tmp) / f"{i}.wav"
+            start = clock()
+            if api["prepare"](source, path):
+                sys.exit(f"全零静音不能用于测速 {source}")
+            row = api["recognize"](proc, path, args.guarded, {})
+            if row.get("error"):
+                sys.exit(row["error"])
+            print(row["text"], flush=True)
+            times.append(clock()-start)
+            mode = row.get("fallback", "短窗口" if row.get("short_window") else "完整窗口")
+            print(f"{source} {times[-1]:.3f} 秒 {mode}", file=sys.stderr, flush=True)
+            path.unlink()
+finally:
+    proc.stdin.close()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+print(f"平均 {statistics.mean(times):.3f} 秒", file=sys.stderr)
