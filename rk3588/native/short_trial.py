@@ -12,6 +12,17 @@ from pathlib import Path
 
 
 @contextmanager
+def restore_affinity():
+    # RKLLM can leave its calling thread pinned to one host core.
+    allowed = os.sched_getaffinity(0)
+    try:
+        yield
+    finally:
+        if os.sched_getaffinity(0) != allowed:
+            os.sched_setaffinity(0, allowed)
+
+
+@contextmanager
 def feature_mode(tail, output=None):
     # One encoder session per process. Environment variables affect the entire process.
     keys = ("MOSS_TAIL_FRAMES", "READ_FEAT", "WRITE_FEAT")
@@ -87,7 +98,8 @@ def measure(encoder, decoder, tokenizer, pool, x, args):
             reason = "weak_draft"
         else:
             begin = clock()
-            a = generate(decoder, z, ids, span=args.span, adaptive=not args.fixed)
+            with restore_affinity():
+                a = generate(decoder, z, ids, span=args.span, adaptive=not args.fixed)
             dec_s = clock()-begin
             decoded = tokenizer.decode(a["ids"], skip_special_tokens=True)
             reason = rejection(a) or veto(draft, decoded, len(x)*1000//16000)

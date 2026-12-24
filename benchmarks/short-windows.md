@@ -78,3 +78,7 @@ Three previously seen clips, three permutations, 250-frame tail, adaptive span c
 
 Median across attempts 4.782 s. The second-phase rechecks on A dominate tail latency. No speech endpoint, queue, browser or durable-write time is included. No private text is published.
 
+
+## RKLLM affinity regression
+
+RKLLM on this board left the caller bound to CPU 5 after decoding. In a single-process pipeline this affected the CPU fallback and the next clip. Forced full rechecks under identical boost on two clips took 17.125 and 16.676 s with this mask, versus 9.696 and 10.056 s after allowing CPUs 4–7 again. Average busy CPU cores during recheck rose from 2.15/2.27 to 3.83/3.83. The rechecks reproduced the archived texts. The isolated runner now restores the caller mask on both success and failure. Separate encoder and decoder processes do not share thread affinity.

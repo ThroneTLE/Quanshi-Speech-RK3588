@@ -46,3 +46,13 @@ class Fallback(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 full_pass(Probe(),None)
             self.assertEqual(os.environ["READ_FEAT"],"previous")
+
+class Affinity(unittest.TestCase):
+    def test_restore_after_callback_error(self):
+        from unittest.mock import patch
+        from rk3588.native.short_trial import restore_affinity
+        import os
+        with patch.object(os, 'sched_getaffinity', side_effect=[{4,5,6,7},{5}], create=True), patch.object(os, 'sched_setaffinity', create=True) as put:
+            with self.assertRaises(ArithmeticError), restore_affinity():
+                raise ArithmeticError('bad KV')
+            put.assert_called_once_with(0,{4,5,6,7})
