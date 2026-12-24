@@ -65,3 +65,16 @@ The boost settings cover CPU, DMC and NPU governors; no NPU inference ran inside
 ### DMC-only check
 
 With only the DRAM controller temporarily set to performance, 3-thread R/S/R took 17.056 / 12.422 / 12.984 s. Four threads took 11.808 / 9.972 / 10.413 s (32.193 s combined, compared with 45.157 s automatic or 29.740 s under the broader boost). Outputs matched within the trial. System load and run order varied. Restore automatic governors after measurement. Do not assume an energy saving from latency alone.
+
+## Three-order replay with mandatory full CPU re-encoding
+
+Three previously seen clips, three permutations, 250-frame tail, adaptive span cap 4, threshold 0.75, additional short-turn veto enabled. Temporary performance clocks. All nine outputs after fallback were byte-equal in text to the corresponding archived Q8 results. This is a consistency check on three development samples. Full Q8 itself made a technical-term error on A.
+
+| Clip | First result (s) | Second (s) | Third (s) | Path |
+|---|---:|---:|---:|---|
+| A | 20.653 | 20.974 | 20.647 | All rejected at 6/10. Complete CPU rechecks took 16.737, 16.973 and 16.856 s. |
+| B | 2.931 | 3.813 | 3.880 | All accepted at 9/11 |
+| C | 4.759 | 4.782 | 4.905 | All accepted at 10/13 |
+
+Median across attempts 4.782 s. The second-phase rechecks on A dominate tail latency. No speech endpoint, queue, browser or durable-write time is included. No private text is published.
+
