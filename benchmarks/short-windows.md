@@ -50,3 +50,14 @@ With tail 250, span cap 4, unchanged 75% threshold and one replay each, the thre
 
 The same six previously passing clips using tail 250, adaptive span cap 4 and the additional guard took 38.230 s under automatic clocks and 32.253 s on the first boosted pass (15.6% less summed candidate time). Two recent clips took 2.988 and 4.616 s boosted; repeats took 3.912 and 4.861 s. A third hard clip failed the acceptance check at 3.977 s before fallback. Boost temporarily selected performance governors on both big CPU clusters, DMC and NPU together. Automatic settings were restored after testing. No individual governor contribution, energy gain, general accuracy improvement or display latency can be inferred from this small selected comparison.
 
+
+## Full-context CPU control
+
+One real 4.50 s clip (R) and a 3.12 s synthetic clip (S). Repeated the real clip, alternating thread order. All six results within each clock setting had identical text, speaker sequence and timestamps to the first result on the same clip. Three threads used CPUs 5–7; four used 4–7. Time excludes load and UI. This only measures two distinct inputs.
+
+| Governors | 3 threads R/S/R (s) | 4 threads R/S/R (s) | Reduction in summed time |
+|---|---|---|---|
+| automatic | 19.656 / 16.872 / 14.280 | 16.611 / 15.237 / 13.309 | 11.1% |
+| short performance boost | 12.754 / 12.287 / 12.751 | 10.082 / 9.612 / 10.046 | 21.3% |
+
+The boost settings cover CPU, DMC and NPU governors; no NPU inference ran inside the CPU benchmark. No claim about board-level power.
