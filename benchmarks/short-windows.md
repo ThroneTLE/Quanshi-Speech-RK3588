@@ -27,3 +27,10 @@ Same three clips, one pass per pair. Elapsed seconds include draft generation in
 | 100 / 3 | 3.785 | 3.580 | 5.062 | 1/3 | 0/3 |
 
 C was sometimes correct despite low acceptance. A had an incorrect candidate with 70% acceptance. Lowering the threshold to chase latency risks letting wrong outputs through. These are parameter selection clips, not a held-out estimate.
+
+## Separate short-clip check
+
+The 250-frame tail and span 4 were selected on A/B/C, then evaluated once on 12 pre-existing synthetic Mandarin clips (44.088 s). These clips have previously been used for general engine work. Parallel CPU draft generation and CPU acoustic encoding feed the three-core RKLLM decoder. 11 of 12 passed the guard. All 11 accepted strings exactly matched the respective full-window Q8 transcripts. The rejected string differed only in final punctuation. This does not validate human-level semantics or difficult meeting audio.
+
+Median time for direct passes was 4.524 s (range 3.041–5.344 s). The rejected candidate took 4.607 s before any recheck. No rejected output was saved as final. These times exclude endpointing, queueing, database writes, display and rejected-clip rescue.
+
