@@ -62,6 +62,11 @@ def work(enc, q, ready, go, fds, reply, fences):
             from eco_native import prompt
             from eco_verify5 import generate, rejection
             from eco_draft2 import Draft
+            short_check = os.getenv("SHORT_GUARD") == "1"
+            if short_check:
+                from tokenizers import Tokenizer
+                from short_guard import veto
+                tokenizer = Tokenizer.from_file("tokenizer.json")
 
             os.sched_setaffinity(0, list(range(8)))
             n = Draft("moss-native.rkllm", 64)
@@ -153,6 +158,10 @@ def work(enc, q, ready, go, fds, reply, fences):
                             prefilled=fences[i % 2], adaptive=os.getenv("ADAPTIVE_SPAN")=="1"
                         )
                         reason = rejection(a, float(os.getenv("MIN_ACCEPT", ".75")))
+                        if not reason and short_check:
+                            reason = veto(tokenizer.decode(known[key], skip_special_tokens=True),
+                                          tokenizer.decode(a["ids"], skip_special_tokens=True),
+                                          len(x) * 1000 // 16000)
                     except (AssertionError, ArithmeticError) as err:
                         reason = "fallback: " + str(err)
                         n.runtime.clear_kv_cache(False)

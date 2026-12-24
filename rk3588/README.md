@@ -34,3 +34,9 @@ NPU_ISOLATED=1 TILE_ROWS=48 TILE_COLS=16 MQ_SPIN=128 NMASK=224 FAST_PREFILL=1 SP
 - dynamic-experimental.patch 在保留完整 Mel 归一化的前提下，按有效长度加尾部帧数并向上对齐至 64 帧，减少编码图的填充。仅限单独 CPU 实验。在干净 transcribe.cpp 上应用，默认不设置 MOSS_TAIL_FRAMES。100 和 800 分别保留约 1 秒和 8 秒额外上下文，3000 等同于完整窗口。短句实测有语义反转及说话人数量变化，不能据此替换正式编码器。NPU 队列禁止用缩短后的特征做精度回退。
 - FENCE_PREFILL=1 让编码端等待当前解码预填充完成，再开始下一段，后续解码仍可重叠。默认关闭。请在同一批次和频率下对比墙钟、回退、带宽和延迟，尚无硬件提速结论。
 - 新保护规则要求至少 3 个候选位置且达到 MIN_ACCEPT（默认 0.75），同时检查终止符、候选范围、回调与 KV 状态。模型返回空预测或无效分数时执行保护路径。接受率不代表识别准确率。既往性能数据早于这些调整。
+
+## Short-turn veto
+
+SHORT_GUARD=1 requires tokenizers and the matching tokenizer.json in the working directory. It adds conservative checks for changed polarity, numbers, signs, units, model identifiers, invalid turn timing and speaker changes. Consecutive non-overlapping turns from S01 are allowed. It cannot detect a shared error, verify a name or prove semantic equivalence. The generic queue still requires full-context features. The dynamic-window tests above used a separate isolated runner with full re-encoding on CPU fallback.
+
+The 100-frame polarity reversal was rejected in a targeted replay. On the six 250-frame adaptive candidates previously accepted, no additional vetoes were triggered after distinguishing lexical compounds from negative commands and allowing same-speaker segmentation. This is a regression check on development examples, not independent validation.
