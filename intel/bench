@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -eu
+cd "$(dirname "$0")/../.local"
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/intel_icd.json
+for pair in vulkan:4 vulkan:2 vulkan:8 vulkan:4 vulkan:8 vulkan:2 cpu:8; do
+  echo "$pair"
+  time build/bin/transcribe-cli -m moss.gguf --backend "${pair%:*}" --threads "${pair#*:}" --diarize --timestamps segment src/samples/zh-short.wav
+done

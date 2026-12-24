@@ -23,3 +23,4 @@ local/
 build/
 __pycache__/
 *.pyc
+/.local/

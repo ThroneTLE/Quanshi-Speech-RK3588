@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .local
+cd .local
+rev=fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+if [[ ! -d src ]]; then
+  git init src
+  git -C src fetch --depth 1 https://github.com/handy-computer/transcribe.cpp "$rev"
+  git -C src checkout --detach FETCH_HEAD
+fi
+[[ $(git -C src rev-parse HEAD) == "$rev" ]] || exit 1
+export PATH="$PWD/deps/usr/bin:$PATH"
+export LD_LIBRARY_PATH="$PWD/deps/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export CMAKE_PREFIX_PATH="$PWD/deps/usr"
+if [[ ! -x deps/usr/bin/glslc || ! -d deps/usr/include/spirv ]]; then
+  apt-get download glslc libshaderc1 spirv-headers
+  for pkg in glslc_*.deb libshaderc1_*.deb spirv-headers_*.deb; do
+    dpkg-deb -x "$pkg" deps
+  done
+fi
+cmake -S src -B build -DTRANSCRIBE_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target transcribe-cli -j8
+hash=6bc3afe18c18ceec90f8c7e22300942db27ff0549c08f8e864f7168866445944
+if [[ ! -f moss.gguf ]]; then
+  curl -fL --retry 3 https://huggingface.co/handy-computer/MOSS-Transcribe-Diarize-gguf/resolve/main/MOSS-Transcribe-Diarize-Q8_0.gguf -o moss.part
+  echo "$hash  moss.part" | sha256sum -c -
+  mv moss.part moss.gguf
+fi
+echo "$hash  moss.gguf" | sha256sum -c -

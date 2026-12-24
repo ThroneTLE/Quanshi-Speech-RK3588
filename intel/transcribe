@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.local" && pwd)
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/intel_icd.json
+if (( $# == 0 )); then
+  echo "用法: $0 音频文件 [更多音频文件 ...]" >&2
+  exit 2
+fi
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+files=()
+for input in "$@"; do
+  [[ -f $input ]] || { echo "找不到文件 $input" >&2; exit 1; }
+  out="$tmp/${#files[@]}.wav"
+  ffmpeg -nostdin -v error -i "$(realpath -- "$input")" -vn -ac 1 -ar 16000 -c:a pcm_s16le "$out"
+  echo "$out ← $input" >&2
+  files+=("$out")
+done
+if (( ${#files[@]} > 1 )); then
+  printf '%s\n' "${files[@]}" > "$tmp/list"
+  files=(--batch "$tmp/list")
+fi
+"$root/build/bin/transcribe-cli" -m "$root/moss.gguf" --backend vulkan --threads "${QUANSHI_THREADS:-2}" --diarize --timestamps segment "${files[@]}"
