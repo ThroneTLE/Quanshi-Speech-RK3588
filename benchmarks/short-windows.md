@@ -82,3 +82,15 @@ Median across attempts 4.782 s. The second-phase rechecks on A dominate tail lat
 ## RKLLM affinity regression
 
 RKLLM on this board left the caller bound to CPU 5 after decoding. In a single-process pipeline this affected the CPU fallback and the next clip. Forced full rechecks under identical boost on two clips took 17.125 and 16.676 s with this mask, versus 9.696 and 10.056 s after allowing CPUs 4–7 again. Average busy CPU cores during recheck rose from 2.15/2.27 to 3.83/3.83. The rechecks reproduced the archived texts. The isolated runner now restores the caller mask on both success and failure. Separate encoder and decoder processes do not share thread affinity.
+
+### Matched replay after restoring the CPU mask
+
+Same three clips and order as the previous three-order replay, temporary performance governors, 250-frame tail and adaptive span 4. All 9 final texts again matched the archived Q8 strings.
+
+| Clip | Round 1 s | Round 2 s | Round 3 s | Route |
+|---|---:|---:|---:|---|
+| A | 12.270 | 12.208 | 12.303 | full fresh Q8 fallback |
+| B | 3.358 | 2.563 | 2.576 | passed |
+| C | 3.331 | 3.451 | 3.365 | passed |
+
+Summed per-clip compute times 87.344 to 55.425 seconds (36.5% reduction); median 4.782 to 3.365 s. Excludes endpoint detection, queue wait, model load, writes, UI and human review. These three repeated development clips cannot validate a general latency guarantee.
