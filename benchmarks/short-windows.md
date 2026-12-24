@@ -94,3 +94,7 @@ Same three clips and order as the previous three-order replay, temporary perform
 | C | 3.331 | 3.451 | 3.365 | passed |
 
 Summed per-clip compute times 87.344 to 55.425 seconds (36.5% reduction); median 4.782 to 3.365 s. Excludes endpoint detection, queue wait, model load, writes, UI and human review. These three repeated development clips cannot validate a general latency guarantee.
+
+## Retest with all safeguards and CPU mask restoration
+
+The same 12 synthetic clips, tail 250, adaptive cap 4, boost, mandatory full-window rescue, and short-turn checks. Nine direct accepts (2.395–3.016 s), two low-acceptance rechecks and one timing veto. The rechecked totals were 12.354, 12.381 and 13.456 s. All 12 final texts matched Q8, including three computed by Q8 fallback. Earlier 11/12 direct-pass screening used different guards. This measures inference only, not capture, queueing or the UI.
