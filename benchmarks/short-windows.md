@@ -45,3 +45,8 @@ Nine previously examined hard single-microphone clips, 3.24–12.06 s. Same 250/
 ADAPTIVE_SPAN=1 limits a proposal to the matching suffix length plus one, capped by SPAN. Default off. The goal is to avoid speculative work far beyond a weak alignment point. This changes the acceptance denominator, so a higher pass count cannot by itself establish better accuracy.
 
 With tail 250, span cap 4, unchanged 75% threshold and one replay each, the three selection clips went from 1 direct pass to 2. Both matched Q8 at 4.505 and 6.098 seconds. The difficult nine went from 2 to 4 direct passes (4.680, 6.612, 7.350, 9.937 s). Two were exact text matches. One omitted a repeated syllable and another differed on an uncertain acronym. The short question that inverted polarity at tail 100 was preserved here. These are previously seen clips. Do not auto-commit these candidates without separate semantic testing and fallback.
+
+## Short boost comparison
+
+The same six previously passing clips using tail 250, adaptive span cap 4 and the additional guard took 38.230 s under automatic clocks and 32.253 s on the first boosted pass (15.6% less summed candidate time). Two recent clips took 2.988 and 4.616 s boosted; repeats took 3.912 and 4.861 s. A third hard clip failed the acceptance check at 3.977 s before fallback. Boost temporarily selected performance governors on both big CPU clusters, DMC and NPU together. Automatic settings were restored after testing. No individual governor contribution, energy gain, general accuracy improvement or display latency can be inferred from this small selected comparison.
+
